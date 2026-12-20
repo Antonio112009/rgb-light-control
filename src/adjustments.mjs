@@ -50,15 +50,22 @@ export class Adjustments {
     const pending = this.byLamp.get(id);
     if (!pending) return;
     for (const [key, command] of pending) {
-      if (command.sent && confirmed(state, command.payload)) this.cancel(id, key);
+      if (!command.sent) continue;
+      // For RGB -> white -> RGB, HA may still show the original RGB while
+      // the first command is in flight. It cannot confirm the return trip.
+      if (!confirmed(state, command.payload)) command.awaitChange.delete(id);
+      else if (!command.awaitChange.has(id)) this.cancel(id, key);
     }
     return this.byLamp.get(id);
   }
 
-  queue(ids, payload, delay, timeout, send) {
+  queue(ids, payload, delay, timeout, send, reported) {
     const channel = ['brightness', 'speed', 'intensity'].find(key => key in payload) || 'color';
-    const command = { payload, ids: new Set(ids), sent: false };
+    const command = { payload, ids: new Set(ids), sent: false, awaitChange: new Set() };
     for (const id of ids) {
+      if (reported && this.byLamp.get(id)?.get(channel)?.sent && confirmed(reported(id), payload)) {
+        command.awaitChange.add(id);
+      }
       this.cancel(id, channel);
       const pending = this.byLamp.get(id) || new Map();
       pending.set(channel, command);

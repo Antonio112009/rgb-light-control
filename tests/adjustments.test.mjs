@@ -78,3 +78,20 @@ test('power history clips the first interval, skips unknown time and includes a 
   assert.deepEqual(powerSessions(events, DAY), [{ from: 0, to: 10 }, { from: 25, to: 50 }, { from: 90, to: DAY }]);
   assert.deepEqual(powerSessions([], DAY), []);
 });
+
+test('rapid RGB -> white -> RGB waits for each lamp to actually come back to RGB', async () => {
+  const q = makeQueue();
+  const rgb = on({ color_mode: 'hs', ...hue(180) });
+  const white = on({ color_mode: 'color_temp', color_temp_kelvin: 4000, ...hue(180) });
+  const ids = ['a', 'b'];
+  q.queue(ids, { color_temp_kelvin: 4000 }, 0, 2500, ok, () => rgb);
+  await wait(5);
+  q.queue(ids, hue(180), 0, 2500, ok, () => rgb);
+  await wait(5);
+  assert.ok(q.reconcile('a', rgb));
+  assert.deepEqual(q.reconcile('a', white).get('color').payload, hue(180));
+  assert.equal(q.reconcile('a', rgb), undefined);
+  assert.ok(q.reconcile('b', rgb));
+  assert.ok(q.reconcile('b', white));
+  assert.equal(q.reconcile('b', rgb), undefined);
+});
