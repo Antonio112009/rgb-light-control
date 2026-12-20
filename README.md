@@ -97,9 +97,12 @@ show_slider_percent: true
 full_width_sliders: true
 ```
 
-**All lights** opens shared controls when the card shows at least two light entities. Tap a tile to return to individual control. Opening the group and browsing its tabs leave the lights unchanged.
+**All lights** opens shared controls when the card shows at least two light entities. Opening the panel leaves the lights unchanged. Tap a tile to return to individual control.
 
-- Changing a value applies it to every compatible light, **including lights that are off**. Those lights turn on. Switches, missing devices and unavailable lights receive no adjustments.
+- Tap **White** to restore each lamp's previous temperature. Tap **Colors** or **Wheel** to restore its hue and saturation. Mode switches apply immediately to compatible lamps that are already on. Moving between the two RGB views keeps the color.
+- The card remembers each lamp separately in this browser for your Home Assistant user. Turning a lamp back on from the card can restore its previous color or temperature. A separate power relay only switches power. If a bulb boots in white, tap **Colors** to recall the saved color. With no previous RGB reading the first color is red.
+
+- Setting a slider, swatch or wheel position applies it to every compatible light, **including lights that are off**. Those lights turn on. Switches, missing devices and unavailable lights receive no adjustments.
 - A range such as `38–75%` shows different levels across the lights. A count such as `2/4` tells you how many lamps support that control and are available.
 - Choose a preset or use the wheel to match colors. Adjusting only saturation keeps each lamp's hue. The temperature slider uses the shared Kelvin range when possible and respects each device's limits.
 
