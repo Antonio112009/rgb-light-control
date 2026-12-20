@@ -5,6 +5,7 @@ import { styleMap } from 'lit/directives/style-map.js';
 import { headerPower, headerPowerTarget, lightEntries, lightsToShow, lightTone, tileLayout } from './lights.mjs';
 import { levels, lightBatches, temperatureLimits, temperaturePayload } from './group.mjs';
 import { Adjustments, confirmed, sameColor } from './adjustments.mjs';
+import { LampColors, lightMode, needsMode, RGB_COLOR_MODES, WHITE_COLOR_MODES } from './light-modes.mjs';
 import { powerHistory } from './power-history';
 import { isRussian, label } from './labels';
 import { icon } from './icons';
@@ -39,8 +40,6 @@ const PRESET_COLORS = [
   { name: 'Pink', hs: [320, 100], color: '#f560ae' },
 ];
 
-const RGB_COLOR_MODES = ['hs', 'rgb', 'rgbw', 'rgbww', 'xy'];
-const WHITE_COLOR_MODES = ['color_temp', 'white'];
 const BRIGHTNESS_MODES = ['hs', 'rgb', 'rgbw', 'rgbww', 'white', 'brightness', 'color_temp', 'xy'];
 
 // Feature bitmask values (deprecated HA API, kept for backward compat)
@@ -143,21 +142,29 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     for (const light of this._lights) {
       const { state } = light;
       const id = state.entity_id;
-      const mode = state.attributes.color_mode;
-      const prefs = this._preferences.get(id) || { view: 'colors' };
-      // A reported mode change from HA supersedes the last local choice.
-      if (mode && mode !== prefs.reportedMode) prefs.mode = this._detectColorMode(state);
-      prefs.reportedMode = mode;
+      const prefs = this._preferences.get(id) || {
+        view: 'colors', colors: new LampColors(id, this.hass.user?.id),
+      };
       this._preferences.set(id, prefs);
       // Render pending values without modifying Home Assistant's state objects.
       // A second adjustment (e.g. saturation after a preset) uses the new hue.
       const pending = this._adjustments.reconcile(id, state);
+      if (this.isEntityOn(state)) {
+        prefs.offMode = undefined;
+        if (!pending?.has('color') && !this._inEffectMode(state) && prefs.lastReport !== state) {
+          prefs.colors.remember(state);
+          prefs.lastReport = state;
+        }
+      }
       if (pending) {
         const attributes = { ...state.attributes };
         for (const { payload } of pending.values()) Object.assign(attributes, payload);
         const color = pending.get('color')?.payload;
         if (color?.hs_color) attributes.color_mode = 'hs';
         if (color?.color_temp_kelvin || color?.color_temp) attributes.color_mode = 'color_temp';
+        if (color?.white) attributes.color_mode = 'white';
+        if (color?.rgbw_color) attributes.color_mode = 'rgbw';
+        if (color?.rgbww_color) attributes.color_mode = 'rgbww';
         light.state = { ...state, attributes };
       }
     }
@@ -253,11 +260,6 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
 
   _isFixedWhite() {
     return this.config.fixed_white === true;
-  }
-
-  _detectColorMode(stateObj) {
-    const current = stateObj.attributes.color_mode;
-    return WHITE_COLOR_MODES.includes(current) ? 'white' : 'rgb';
   }
 
   /**
@@ -413,23 +415,47 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
       name, on, disabled, external: true,
       toggle: () => {
         // A pending slider update must not turn a lamp back on after power-off.
-        if (on) this._lights.forEach(({ state }) => this._adjustments.cancel(state.entity_id));
+        if (on) this._lights.forEach(({ state }) => this._beforePowerOff(state));
         this._queueCommand([id], {}, on ? CMD_OFF : CMD_ON);
       },
     });
   }
 
+  _beforePowerOff(state) {
+    if (!this._inEffectMode(state)) this._preferences.get(state.entity_id).colors.remember(state);
+    this._adjustments.cancel(state.entity_id);
+  }
+
+  _powerOnPayload(state) {
+    if (!state.entity_id.startsWith('light.') || this._inEffectMode(state)) return {};
+    const { colors, offMode } = this._preferences.get(state.entity_id);
+    const mode = offMode || colors.mode;
+    // With no remembered value, keep the device's own power-on behavior.
+    if (!offMode && !(mode === 'rgb' ? colors.hs : colors.kelvin)) return {};
+    if (mode === 'rgb' && !this.shouldShowFeature('color', state, true)) return {};
+    if (mode === 'white' && !this.shouldShowFeature('colorTemp', state, true) && !this._supportsWhite(state)) return {};
+    return this._modePayload(state, mode) || {};
+  }
+
   _toggleAll(lights, turnOn) {
     const byDomain = new Map();
     for (const { state } of lights) {
-      this._adjustments.cancel(state.entity_id);
+      if (!turnOn) this._beforePowerOff(state);
       if (!this._isUnavailable(state) && this.isEntityOn(state) !== turnOn) {
         const domain = state.entity_id.split('.')[0];
         if (!byDomain.has(domain)) byDomain.set(domain, []);
-        byDomain.get(domain).push(state.entity_id);
+        byDomain.get(domain).push(state);
       }
     }
-    for (const ids of byDomain.values()) this._queueCommand(ids, {}, turnOn ? CMD_ON : CMD_OFF);
+    for (const [domain, states] of byDomain) {
+      if (turnOn && domain === 'light') {
+        for (const { ids, payload } of lightBatches(states, lamp => this._powerOnPayload(lamp))) {
+          this._queueCommand(ids, payload, CMD_ON);
+        }
+      } else {
+        this._queueCommand(states.map(state => state.entity_id), {}, turnOn ? CMD_ON : CMD_OFF);
+      }
+    }
   }
 
   _statusParts(state) {
@@ -584,8 +610,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     this._select(null);
   }
 
-  // Group tabs only choose which controls to show. A concrete adjustment
-  // targets the lamps that support that setting, including lamps that are off.
+  // Mode changes preserve power. Explicit values can also turn on an off lamp.
   _groupPanel() {
     const lamps = this._lamps.filter(state => !this._isUnavailable(state));
     const supporting = feature => lamps.filter(state => this.shouldShowFeature(feature, state, true));
@@ -607,9 +632,15 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
       tabs.push('colors');
       if (this.config.color_picker) tabs.push('wheel');
     }
-    const view = tabs.includes(this._groupView) ? this._groupView
-      : this.config.quick_presets && colors.length ? 'colors' : tabs[0];
+    const whites = new Set([...ranges.keys(), ...white, ...warm, ...fixed]);
+    const dual = colors.filter(lamp => whites.has(lamp) && this.isEntityOn(lamp) && !this._inEffectMode(lamp));
     const currentColors = colors.filter(lamp => this.isEntityOn(lamp));
+    const active = dual.length ? lightMode(dual[0].attributes) : null;
+    const uniformMode = active && dual.every(lamp => lightMode(lamp.attributes) === active);
+    let view = tabs.includes(this._groupView) ? this._groupView
+      : this.config.quick_presets && colors.length ? 'colors' : tabs[0];
+    if (uniformMode && active === 'white') view = 'white';
+    if (uniformMode && active === 'rgb' && view === 'white') view = 'colors';
     const hs = currentColors[0]?.attributes.hs_color;
     const uniform = hs && currentColors.every(({ attributes }) =>
       !WHITE_COLOR_MODES.includes(attributes.color_mode)
@@ -646,7 +677,10 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
             ? html`<span class="status notice">${this._label('willTurnOn')}</span>` : nothing}
         ${presets}
         ${brightness}
-        ${this._modeButtons(tabs, view, tab => { this._groupView = tab; })}
+        ${this._modeButtons(tabs, view, tab => {
+          this._groupView = tab;
+          this._applyToLights(dual, lamp => this._switchPayload(lamp, tab), 0);
+        })}
         ${view === 'white' ? html`
           ${ranges.size ? this._groupRange(group, 'color_temp', [...ranges.keys()], this.config.temperature_icon,
             lamp => ranges.get(lamp).kelvin, (lamp, value) => temperaturePayload(value, ranges.get(lamp)),
@@ -748,9 +782,8 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     const rgb = this.shouldShowFeature('color', state);
     const white = this._supportsWhite(state) || this.shouldShowFeature('colorTemp', state)
       || this.shouldShowFeature('whiteValue', state);
-    const pending = this._adjustments.byLamp.get(state.entity_id)?.get('color')?.payload;
-    const preferred = pending?.hs_color ? 'rgb'
-      : pending?.color_temp_kelvin || pending?.color_temp || pending?.white ? 'white' : prefs.mode;
+    const active = this.isEntityOn(state) || this._adjustments.byLamp.get(state.entity_id)?.has('color');
+    const preferred = active ? lightMode(state.attributes) : prefs.offMode || prefs.colors.mode;
     const mode = !rgb || (white && preferred === 'white') ? 'white' : 'rgb';
     const view = mode === 'white' ? 'white' : this.config.color_picker ? prefs.view : 'colors';
     const tabs = [];
@@ -759,10 +792,25 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
       tabs.push('colors');
       if (this.config.color_picker) tabs.push('wheel');
     }
+    if (!active) {
+      const attrs = { ...state.attributes };
+      if (prefs.colors.hs) attrs.hs_color = prefs.colors.hs;
+      if (prefs.colors.kelvin) {
+        attrs.color_temp_kelvin = prefs.colors.kelvin;
+        attrs.color_temp = Math.round(MIRED_KELVIN_FACTOR / prefs.colors.kelvin);
+      }
+      state = { ...state, attributes: attrs };
+    }
 
     return html`
       ${this._createSlider(state, 'brightness')}
-      ${this._modeButtons(tabs, view, tab => this._switchView(tab, mode, state))}
+      ${this._modeButtons(tabs, view, tab => {
+        if (tab !== 'white') prefs.view = tab;
+        if (!active) prefs.offMode = tab === 'white' ? 'white' : 'rgb';
+        const payload = this._switchPayload(state, tab);
+        if (payload) this._queueCommand([state.entity_id], payload, undefined, 0);
+        this.requestUpdate();
+      })}
       ${view === 'white' ? html`
         ${!this._isFixedWhite() ? this._createColorTemperature(state) : nothing}
         ${this._createWhiteSlider(state, 'white_value')}
@@ -788,52 +836,18 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
       </div>`;
   }
 
-  _switchView(view, prevMode, stateObj) {
-    const prefs = this._preferences.get(stateObj.entity_id);
+  _modePayload(state, mode) {
+    const colors = this._preferences.get(state.entity_id).colors;
+    const range = this.shouldShowFeature('colorTemp', state, true) ? this._getColorTempRange(state) : null;
+    return colors.restore(mode, state.attributes, range, this._isFixedWhite());
+  }
+
+  _switchPayload(lamp, view) {
     const mode = view === 'white' ? 'white' : 'rgb';
-    if (mode === 'rgb') prefs.view = view;
-    prefs.mode = mode;
-    this.requestUpdate();
-    if (prevMode === mode || !this.isEntityOn(stateObj)) return;
-
-    // Save current state before switching
-    if (prevMode === 'rgb') {
-      prefs.savedRgb = stateObj.attributes.hs_color ? [...stateObj.attributes.hs_color] : null;
-    } else if (prevMode === 'white') {
-      prefs.savedWhite = {
-        kelvin: stateObj.attributes.color_temp_kelvin || null,
-        mired: stateObj.attributes.color_temp || null,
-        white: this._getWhiteValue(stateObj, 3),
-      };
-    }
-
-    if (mode === 'rgb') {
-      // Restore saved RGB, or use a vivid default (not the HS derived from color_temp)
-      const hs = prefs.savedRgb || [0, 100];
-      this._callService({ hs_color: hs }, stateObj);
-      return;
-    }
-
-    // White mode — restore saved white, or pick a sensible default
-    const range = this._getColorTempRange(stateObj);
-    if (this._isFixedWhite() || !range) {
-      const whiteValue = (prefs.savedWhite && prefs.savedWhite.white) || 255;
-      const modes = this._colorModes(stateObj);
-      if (modes.includes('white')) {
-        this._callService({ white: whiteValue }, stateObj);
-      } else if (modes.includes('rgbw')) {
-        this._callService({ rgbw_color: [255, 255, 255, whiteValue] }, stateObj);
-      } else if (modes.includes('rgbww')) {
-        this._callService({ rgbww_color: [0, 0, 0, whiteValue, whiteValue] }, stateObj);
-      } else {
-        this._callService({ color_temp_kelvin: 4000 }, stateObj);
-      }
-      return;
-    }
-    const saved = prefs.savedWhite?.kelvin || (prefs.savedWhite?.mired && MIRED_KELVIN_FACTOR / prefs.savedWhite.mired);
-    const kelvin = Math.round(this._clampKelvin(saved || range.kelvin || (range.minK + range.maxK) / 2,
-      range.minK, range.maxK));
-    this._callService(temperaturePayload(kelvin, range), stateObj);
+    if (!needsMode(lamp, mode)) return;
+    // A slider or wheel selection may still be waiting for its first report.
+    this._preferences.get(lamp.entity_id).colors.remember(lamp);
+    return this._modePayload(lamp, mode);
   }
 
   _palette(state, view, pick) {
@@ -1116,8 +1130,9 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
   }
 
   _setToggle(stateObj) {
-    const newState = this.isEntityOn(stateObj) ? CMD_OFF : CMD_ON;
-    this._callService({}, stateObj, newState);
+    const on = this.isEntityOn(stateObj);
+    if (on) this._beforePowerOff(stateObj);
+    this._callService(on ? {} : this._powerOnPayload(stateObj), stateObj, on ? CMD_OFF : CMD_ON);
   }
 
   _setEffect(event, stateObj) {
@@ -1136,13 +1151,13 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     this._queueCommand([stateObj.entity_id], payload, state);
   }
 
-  _applyToLights(lamps, getPayload) {
+  _applyToLights(lamps, getPayload, delay) {
     for (const { ids, payload } of lightBatches(lamps, getPayload)) {
-      this._queueCommand(ids, payload);
+      this._queueCommand(ids, payload, undefined, delay);
     }
   }
 
-  _queueCommand(ids, payload, state) {
+  _queueCommand(ids, payload, state, delay = this.config.service_debounce_ms) {
     // Power and effect commands supersede all pending adjustments to these devices.
     if (state || payload.effect) {
       ids.forEach(id => this._adjustments.cancel(id));
@@ -1152,12 +1167,11 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     }
 
     // Debounce before sending, then wait for a matching state per lamp.
-    const delay = this.config.service_debounce_ms;
     const transition = Math.max(0, parseFloat(this.config.transition) || 0);
     this._adjustments.queue(ids, payload,
       Number.isFinite(delay) && delay >= 0 ? delay : defaultConfig.service_debounce_ms,
       REPORT_TIMEOUT_MS + transition * 1000,
-      targets => this._executeService(payload, targets));
+      targets => this._executeService(payload, targets), id => this.hass.states[id]);
   }
 
   async _executeService(payload, ids, state) {

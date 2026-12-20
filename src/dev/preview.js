@@ -77,7 +77,7 @@ function setDemo(one) {
     ...(params.has('relay') ? { header_power_entity: 'switch.studio_power', header_power: 'switch' } : {}),
     ...(studio && !single ? {
       header: text('Студия', 'Studio lights'), header_power_entity: 'switch.studio_power', header_power: 'switch',
-      expanded: 'all', quick_presets: true, show_power_history: true,
+      expanded: 'all', quick_presets: params.has('presets'), show_power_history: params.has('history'),
     } : {}),
   };
   update();
@@ -103,8 +103,10 @@ async function service(domain, action, { entity_id, transition, ...data }) {
       for (const lamp of corners) states[lamp].state = target.state === 'on' ? 'on' : 'unavailable';
     }
     Object.assign(target.attributes, data);
-    if (data.hs_color) target.attributes.color_mode = 'hs';
-    if (data.color_temp_kelvin) target.attributes.color_mode = 'color_temp';
+    if (data.hs_color) Object.assign(target.attributes, { color_mode: 'hs', color_temp_kelvin: null });
+    if (data.color_temp_kelvin) Object.assign(target.attributes, { color_mode: 'color_temp', hs_color: [30, 15] });
+    if (data.rgbw_color) target.attributes.color_mode = 'rgbw';
+    if (data.rgbww_color) target.attributes.color_mode = 'rgbww';
     if (data.white) target.attributes.color_mode = 'white';
     if (studio) update();
   }
@@ -114,7 +116,7 @@ async function service(domain, action, { entity_id, transition, ...data }) {
 
 function update() {
   states['group.living_room'].state = corners.some(id => states[id].state === 'on') ? 'on' : 'off';
-  const hass = { states, language: root.lang, callService: service, callApi: async () => [
+  const hass = { states: structuredClone(states), language: root.lang, callService: service, callApi: async () => [
     [1330, 1299, 970, 870, 541, 505, 165, 108, 55, 25].map((mins, i) => ({
       last_changed: new Date(Date.now() - 60000 * mins).toISOString(), state: i % 2 ? 'off' : 'on',
     })),
