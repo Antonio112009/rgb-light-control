@@ -35,6 +35,14 @@ export class LampColors {
   }
 
   restore(mode, attrs, range, fixedWhite = false) {
+    const payload = this.modeValues(mode, attrs, range, fixedWhite);
+    const level = attrs.brightness;
+    // Dedicated white already carries the level. Unknown levels stay unknown.
+    if (!payload || payload.white || !Number.isInteger(level) || level < 1 || level > 255) return payload;
+    return { ...payload, brightness: level };
+  }
+
+  modeValues(mode, attrs, range, fixedWhite) {
     if (mode === 'rgb') return { hs_color: this.hs || [0, 100] };
     if (mode !== 'white') return;
     const modes = attrs.supported_color_modes || [];
@@ -52,4 +60,26 @@ export class LampColors {
 // A group can be mixed. Switch just the lamps that still need a change.
 export function needsMode(state, mode) {
   return state.state === 'on' && lightMode(state.attributes) !== mode;
+}
+
+// ha_ledvance_lights floors both conversions between HA and Tuya units.
+// Pick the closest input that reads back as the original integer.
+function ledvanceInput(value, min, span, steps) {
+  const raw = Math.ceil((value - min) * steps / span);
+  const input = min + Math.ceil(raw * span / steps);
+  return Math.min(min + span, input);
+}
+
+export function modeCommands(payload, ledvance) {
+  if (!ledvance || !payload.brightness) return [payload];
+  if (payload.hs_color) {
+    // The integration copies the current native level directly into HSV.
+    return [{ hs_color: payload.hs_color }];
+  }
+  if (!payload.color_temp_kelvin) return [payload];
+  // In RGB mode this integration interprets brightness as an HSV edit,
+  // overriding temperature. Select white first so the second call sets DP22.
+  const k = payload.color_temp_kelvin;
+  const color_temp_kelvin = k >= 2700 && k <= 6500 ? ledvanceInput(k, 2700, 3800, 1000) : k;
+  return [{ color_temp_kelvin }, { brightness: ledvanceInput(payload.brightness, 0, 255, 990) }];
 }

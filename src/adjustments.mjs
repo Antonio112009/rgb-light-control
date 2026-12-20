@@ -1,5 +1,6 @@
 // HA may acknowledge a service call before the device sends a state update.
 // Keep each lamp's preview until that lamp confirms it, even in a group call.
+const isModeChange = payload => payload.brightness != null && Object.keys(payload).length > 1;
 const near = (a, b, tolerance) => Number.isFinite(a) && Math.abs(a - b) <= tolerance;
 
 export function sameColor(a, b) {
@@ -11,6 +12,7 @@ export function sameColor(a, b) {
 export function confirmed(state, payload) {
   if (state?.state !== 'on') return false;
   const attrs = state.attributes;
+  if (isModeChange(payload) && attrs.brightness !== payload.brightness) return false;
   if (payload.hs_color) {
     // HA also derives hs_color from white light. That is not an RGB reply.
     return !['white', 'color_temp'].includes(attrs.color_mode) && sameColor(attrs.hs_color, payload.hs_color);
@@ -60,12 +62,14 @@ export class Adjustments {
   }
 
   queue(ids, payload, delay, timeout, send, reported) {
-    const channel = ['brightness', 'speed', 'intensity'].find(key => key in payload) || 'color';
+    const channel = isModeChange(payload) ? 'color'
+      : ['brightness', 'speed', 'intensity'].find(key => key in payload) || 'color';
     const command = { payload, ids: new Set(ids), sent: false, awaitChange: new Set() };
     for (const id of ids) {
       if (reported && this.byLamp.get(id)?.get(channel)?.sent && confirmed(reported(id), payload)) {
         command.awaitChange.add(id);
       }
+      if (isModeChange(payload)) this.cancel(id, 'brightness');
       this.cancel(id, channel);
       const pending = this.byLamp.get(id) || new Map();
       pending.set(channel, command);

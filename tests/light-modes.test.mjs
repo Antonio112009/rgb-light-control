@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LampColors, lightMode, needsMode } from '../src/light-modes.mjs';
+import { LampColors, lightMode, modeCommands, needsMode } from '../src/light-modes.mjs';
 import { lightBatches } from '../src/group.mjs';
 
 const on = (attributes, entity_id = 'light.a') => ({ entity_id, state: 'on', attributes });
@@ -80,4 +80,39 @@ test('no browser storage reads or writes during RGB and white changes', t => {
   lamp.remember(on(white(3500)));
   assert.deepEqual(lamp.restore('rgb', {}), { hs_color: [170, 80] });
   assert.equal(accesses, 0);
+});
+
+test('mode changes carry each lamp’s own level in both directions and batch equal levels', () => {
+  const lamps = [60, 195, 60, 1].map((brightness, i) => on({ ...hs(180), brightness }, 'light.l' + i));
+  const memory = new LampColors();
+  memory.remember(on(white(4600)));
+  for (const mode of ['white', 'rgb']) {
+    const batches = lightBatches(lamps, lamp => {
+      memory.remember(lamp);
+      return memory.restore(mode, lamp.attributes, range);
+    });
+    assert.deepEqual(batches.map(b => b.payload.brightness), [60, 195, 1]);
+    assert.deepEqual(batches[0].ids, ['light.l0', 'light.l2']);
+    for (const { payload } of batches) {
+      assert.deepEqual(modeCommands(payload, false), [payload]);
+      assert.deepEqual(mode === 'white' ? payload.color_temp_kelvin : payload.hs_color, mode === 'white' ? 4600 : [180, 80]);
+    }
+    for (const lamp of lamps) lamp.attributes = { ...white(4600), brightness: lamp.attributes.brightness };
+  }
+  for (const brightness of [null, 0, undefined, 256]) {
+    assert.deepEqual(memory.restore('rgb', { brightness }), { hs_color: [180, 80] });
+  }
+});
+
+test('Ledvance separates white selection from brightness and avoids repeated conversion in RGB', () => {
+  const rgb = { hs_color: [180, 100], brightness: 60 };
+  assert.deepEqual(modeCommands(rgb, true), [{ hs_color: rgb.hs_color }]);
+  for (const [k, level] of [[4592, 60], [3695, 195], [4600, 255], [2700, 1]]) {
+    const [white, brightness] = modeCommands({ color_temp_kelvin: k, brightness: level }, true);
+    assert.equal(white.brightness, undefined);
+    const raw = Math.floor((white.color_temp_kelvin - 2700) / 3800 * 1000);
+    assert.equal(Math.floor(2700 + raw / 1000 * 3800), k);
+    const tuya = Math.floor(10 + brightness.brightness / 255 * 990);
+    assert.equal(Math.floor((tuya - 10) / 990 * 255), level);
+  }
 });
