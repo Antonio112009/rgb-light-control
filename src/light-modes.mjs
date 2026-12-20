@@ -18,43 +18,20 @@ export function lightMode(attrs) {
   if (!mode && validHs(attrs.hs_color)) return 'rgb';
 }
 
-// Only store values the light can report. Never replay an arbitrary object
-// from browser storage as service data.
+// Per-card context for explicit mode changes only. Power commands never use it.
 export class LampColors {
-  constructor(id, user) {
-    this.key = `rgb-light-controller:colors:${user || ''}:${id}`;
-    try {
-      const saved = JSON.parse(window.localStorage.getItem(this.key));
-      if (validHs(saved?.hs)) this.hs = saved.hs;
-      if (validKelvin(saved?.kelvin)) this.kelvin = saved.kelvin;
-      if (saved?.mode === 'white' || saved?.mode === 'rgb') this.mode = saved.mode;
-    } catch { /* Storage may be unavailable in a WebView. */ }
-  }
-
   remember(state) {
     if (state.state !== 'on') return;
     const attrs = state.attributes;
     const mode = lightMode(attrs);
     if (!mode) return;
-    let changed = this.mode !== mode;
     this.mode = mode;
     if (mode === 'rgb' && validHs(attrs.hs_color)) {
-      const [hue, saturation] = attrs.hs_color;
-      if (this.hs?.[0] !== hue || this.hs?.[1] !== saturation) {
-        this.hs = [hue, saturation];
-        changed = true;
-      }
+      this.hs = [...attrs.hs_color];
     } else if (mode === 'white') {
       const k = attrs.color_temp_kelvin || (attrs.color_temp && Math.round(1000000 / attrs.color_temp));
-      if (validKelvin(k) && k !== this.kelvin) {
-        this.kelvin = k;
-        changed = true;
-      }
+      if (validKelvin(k)) this.kelvin = k;
     }
-    if (!changed) return;
-    try {
-      window.localStorage.setItem(this.key, JSON.stringify({ mode, hs: this.hs, kelvin: this.kelvin }));
-    } catch { /* Keep using this instance in memory. */ }
   }
 
   restore(mode, attrs, range, fixedWhite = false) {
