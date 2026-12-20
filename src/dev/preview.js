@@ -22,7 +22,8 @@ const fixtures = [
 ];
 const corners = fixtures.slice(0, 4).map(([id]) => id);
 const params = new URLSearchParams(location.search);
-const demoLayout = params.has('icons') ? 'icons' : params.has('compact') || params.has('relay') ? 'compact' : 'standard';
+const studio = params.has('studio');
+const demoLayout = params.has('icons') ? 'icons' : params.has('compact') || params.has('relay') || studio ? 'compact' : 'standard';
 const failNext = new Set();
 let states, config, lastCall, simulatedId;
 let single = false;
@@ -48,6 +49,13 @@ function reset(demo = false) {
   states['group.living_room'] = {
     entity_id: 'group.living_room', state: 'on', attributes: { entity_id: corners, friendly_name: text('Гостиная', 'Living room') },
   };
+  if (studio) {
+    for (const id of corners) {
+      states[id].state = params.has('poweroff') ? 'unavailable' : 'on';
+      Object.assign(states[id].attributes, { brightness: 194, color_mode: 'hs', hs_color: [320, 82], color_temp_kelvin: null });
+    }
+    if (params.has('poweroff')) states['switch.studio_power'].state = 'off';
+  }
   if (demo && (params.has('offline') || params.has('unknown') || params.has('error'))) {
     if (params.has('offline')) states[simulatedId].state = 'unavailable';
     else if (params.has('unknown')) states[simulatedId].state = 'unknown';
@@ -67,6 +75,10 @@ function setDemo(one) {
       tile_layout: demoLayout, columns: demoLayout === 'icons' ? 4 : 2, expanded: failNext.has(corners[0]), persist_features: true,
     } : {}),
     ...(params.has('relay') ? { header_power_entity: 'switch.studio_power', header_power: 'switch' } : {}),
+    ...(studio && !single ? {
+      header: text('Студия', 'Studio lights'), header_power_entity: 'switch.studio_power', header_power: 'switch',
+      expanded: 'all', quick_presets: true, show_power_history: true,
+    } : {}),
   };
   update();
 }
@@ -84,12 +96,17 @@ async function service(domain, action, { entity_id, transition, ...data }) {
     throw new Error(message);
   }
   for (const id of ids) {
+    if (studio) await new Promise(resolve => setTimeout(resolve, id === ids[0] ? 320 : 90));
     const target = states[id];
     target.state = action === 'turn_on' ? 'on' : 'off';
+    if (studio && id === 'switch.studio_power') {
+      for (const lamp of corners) states[lamp].state = target.state === 'on' ? 'on' : 'unavailable';
+    }
     Object.assign(target.attributes, data);
     if (data.hs_color) target.attributes.color_mode = 'hs';
     if (data.color_temp_kelvin) target.attributes.color_mode = 'color_temp';
     if (data.white) target.attributes.color_mode = 'white';
+    if (studio) update();
   }
   simulatedId = ids[0];
   update();
@@ -97,7 +114,11 @@ async function service(domain, action, { entity_id, transition, ...data }) {
 
 function update() {
   states['group.living_room'].state = corners.some(id => states[id].state === 'on') ? 'on' : 'off';
-  const hass = { states, language: root.lang, callService: service };
+  const hass = { states, language: root.lang, callService: service, callApi: async () => [
+    [1330, 1299, 970, 870, 541, 505, 165, 108, 55, 25].map((mins, i) => ({
+      last_changed: new Date(Date.now() - 60000 * mins).toISOString(), state: i % 2 ? 'off' : 'on',
+    })),
+  ] };
   card.setConfig(config);
   card.hass = hass;
   editor.setConfig(config);
@@ -109,6 +130,7 @@ function update() {
       <div class="actions">
         <button @click=${() => {
           root.lang = text('en', 'ru');
+          if (studio && ['Студия', 'Studio lights'].includes(config.header)) config.header = text('Студия', 'Studio lights');
           if (['Гостиная', 'Living room'].includes(config.header)) config.header = text('Гостиная', 'Living room');
           for (const [id, ru, en] of fixtures) states[id].attributes.friendly_name = text(ru, en);
           states['group.living_room'].attributes.friendly_name = text('Гостиная', 'Living room');

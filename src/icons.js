@@ -1,6 +1,11 @@
 import { svg } from 'lit';
 
 const paths = {
+  warm: 'M2 17h20M5 21h14M6 17a6 6 0 0 1 12 0M12 4v3M4 8l2 2M20 8l-2 2',
+  studio: 'M12 2a10 10 0 1 1 0 20 10 10 0 1 1 0-20M14 8H3m13 4L10 2M9 16l7-13m-6 13h11M8 12l6 10m1-14L8 21',
+  daylight: 'M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2M12 6a6 6 0 1 0 0 12 6 6 0 1 0 0-12',
+  dusk: 'M10 3A9.5 9.5 0 1 0 21 15 9 9 0 0 1 10 3ZM17 3v6m-3-3h6',
+  history: 'M3 11a9 9 0 1 1 2.5 7M3 5v6h6m3-4v5l3 2',
   standard: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   compact: 'M4 5h16a1 1 0 0 1 1 1v3H3V6a1 1 0 0 1 1-1ZM4 15h16a1 1 0 0 1 1 1v3H3v-3a1 1 0 0 1 1-1Z',
   code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',

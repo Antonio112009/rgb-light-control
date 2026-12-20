@@ -4,6 +4,8 @@ import { repeat } from 'lit/directives/repeat.js';
 import { styleMap } from 'lit/directives/style-map.js';
 import { headerPower, headerPowerTarget, lightEntries, lightsToShow, lightTone, tileLayout } from './lights.mjs';
 import { levels, lightBatches, temperatureLimits, temperaturePayload } from './group.mjs';
+import { Adjustments, confirmed, sameColor } from './adjustments.mjs';
+import { powerHistory } from './power-history';
 import { isRussian, label } from './labels';
 import { icon } from './icons';
 import { ScopedRegistryHost } from '@lit-labs/scoped-registry-mixin';
@@ -18,7 +20,13 @@ import globalElementLoader from './globalElementLoader';
 
 const MIRED_KELVIN_FACTOR = 1000000;
 const DEFAULT_RGB = [255, 255, 255];
-const SERVICE_DEBOUNCE_MS = 250;
+const REPORT_TIMEOUT_MS = 2500;
+const LOOKS = [
+  { key: 'warm', kelvin: 2700, tone: '#ffad59' },
+  { key: 'studio', kelvin: 4000, tone: '#ffe2b3' },
+  { key: 'daylight', kelvin: 5600, tone: '#9ccfff' },
+  { key: 'dusk', hs: [275, 65], tone: '#cb94ff' },
+];
 
 const PRESET_COLORS = [
   { name: 'Red', hs: [0, 100], color: '#ff625f' },
@@ -80,7 +88,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
   constructor() {
     super();
     this._preferences = new Map();
-    this._pending = new Map();
+    this._adjustments = new Adjustments(() => this.requestUpdate());
     this._requests = new Map();
   }
 
@@ -122,8 +130,8 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     for (const id of this._preferences.keys()) {
       if (!ids.has(id)) this._preferences.delete(id);
     }
-    for (const id of this._pending.keys()) {
-      if (!ids.has(id) || this._isUnavailable(this.hass.states[id])) this._cancelPending(id);
+    for (const id of this._adjustments.byLamp.keys()) {
+      if (!ids.has(id) || this._isUnavailable(this.hass.states[id])) this._adjustments.cancel(id);
     }
     const activeTarget = id => (ids.has(id) || id === this._headerTarget?.id) && !this._isUnavailable(this.hass.states[id]);
     for (const id of this._requests.keys()) {
@@ -143,7 +151,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
       this._preferences.set(id, prefs);
       // Render pending values without modifying Home Assistant's state objects.
       // A second adjustment (e.g. saturation after a preset) uses the new hue.
-      const pending = this._pending.get(id);
+      const pending = this._adjustments.reconcile(id, state);
       if (pending) {
         const attributes = { ...state.attributes };
         for (const { payload } of pending.values()) Object.assign(attributes, payload);
@@ -162,26 +170,46 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     }
     if (this._selected === undefined) {
       const open = this.config.expanded ?? this._lights.length === 1;
-      this._selected = open ? this._lights[0].state.entity_id : null;
+      this._selected = open === ALL && this._lamps.length >= 2
+        ? ALL : open ? this._lights[0].state.entity_id : null;
     }
+    this._syncHistory();
+  }
+
+  _syncHistory() {
+    const id = this.config.show_power_history && this._selected === ALL
+      && this._lamps.every(lamp => this._isUnavailable(lamp)) && this._headerTarget?.id;
+    const state = id && this.hass.states[id];
+    const key = state ? `${id}/${state.last_changed}` : null;
+    if (this._history?.key === key) return;
+    clearTimeout(this._refreshHistory);
+    const events = id && this._history?.id === id ? this._history.events : null;
+    const history = { key, id, events };
+    this._history = history;
+    if (!key || !this.hass.callApi || !this.isConnected) return;
+    const path = `history/period?filter_entity_id=${encodeURIComponent(id)}&minimal_response&no_attributes`;
+    this.hass.callApi('GET', path).then(([events]) => {
+      if (this._history !== history) return;
+      history.events = events;
+      this.requestUpdate();
+    }).catch(() => { /* Recorder is optional. The live state still works. */ });
+    this._refreshHistory = setTimeout(() => {
+      history.key = undefined;
+      this._syncHistory();
+    }, 5 * 60 * 1000);
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    this.requestUpdate();
   }
 
   disconnectedCallback() {
-    for (const id of this._pending.keys()) this._cancelPending(id);
+    clearTimeout(this._refreshHistory);
+    this._history = null;
+    for (const id of this._adjustments.byLamp.keys()) this._adjustments.cancel(id);
     this._requests.clear();
     super.disconnectedCallback();
-  }
-
-  _cancelPending(id, channel) {
-    const pending = this._pending.get(id);
-    if (!pending) return;
-    for (const [key, command] of pending) {
-      if (channel && channel !== key) continue;
-      command.ids.delete(id);
-      if (!command.ids.size) clearTimeout(command.timer);
-      pending.delete(key);
-    }
-    if (!pending.size) this._pending.delete(id);
   }
 
   getCardSize() {
@@ -385,7 +413,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
       name, on, disabled, external: true,
       toggle: () => {
         // A pending slider update must not turn a lamp back on after power-off.
-        if (on) this._lights.forEach(({ state }) => this._cancelPending(state.entity_id));
+        if (on) this._lights.forEach(({ state }) => this._adjustments.cancel(state.entity_id));
         this._queueCommand([id], {}, on ? CMD_OFF : CMD_ON);
       },
     });
@@ -394,7 +422,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
   _toggleAll(lights, turnOn) {
     const byDomain = new Map();
     for (const { state } of lights) {
-      this._cancelPending(state.entity_id);
+      this._adjustments.cancel(state.entity_id);
       if (!this._isUnavailable(state) && this.isEntityOn(state) !== turnOn) {
         const domain = state.entity_id.split('.')[0];
         if (!byDomain.has(domain)) byDomain.set(domain, []);
@@ -427,10 +455,13 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
   _tone(state) {
     const attrs = state.attributes;
     const [hue, saturation] = this._dragValue(state, 'wheel', attrs.hs_color || []);
+    const picking = this._dragValue(state, 'wheel', null) || this._dragValue(state, 'saturation', null) != null;
+    const kelvin = this._dragValue(state, 'color_temp', null);
     return lightTone({
       ...attrs,
+      color_mode: picking ? 'hs' : kelvin ? 'color_temp' : attrs.color_mode,
       hs_color: hue == null ? null : [hue, this._dragValue(state, 'saturation', saturation)],
-      color_temp_kelvin: this._dragValue(state, 'color_temp', attrs.color_temp_kelvin),
+      color_temp_kelvin: kelvin ?? attrs.color_temp_kelvin,
     });
   }
 
@@ -576,12 +607,13 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
       tabs.push('colors');
       if (this.config.color_picker) tabs.push('wheel');
     }
-    const view = tabs.includes(this._groupView) ? this._groupView : tabs[0];
+    const view = tabs.includes(this._groupView) ? this._groupView
+      : this.config.quick_presets && colors.length ? 'colors' : tabs[0];
     const currentColors = colors.filter(lamp => this.isEntityOn(lamp));
     const hs = currentColors[0]?.attributes.hs_color;
     const uniform = hs && currentColors.every(({ attributes }) =>
       !WHITE_COLOR_MODES.includes(attributes.color_mode)
-      && attributes.hs_color?.[0] === hs[0] && attributes.hs_color?.[1] === hs[1]);
+      && sameColor(attributes.hs_color, hs));
     // This local model supplies a cursor and a drag identity, never an HA target.
     const group = { entity_id: ALL, attributes: { hs_color: uniform ? hs : null } };
     const [hue] = this._dragValue(group, 'wheel', group.attributes.hs_color || []);
@@ -597,17 +629,22 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     const speed = simpleRange('speed');
     const intensity = simpleRange('intensity');
     const adjustable = tabs.length || [brightness, speed, intensity, effects].some(item => item !== nothing);
+    const presets = this.config.quick_presets ? this._quickPresets(colors, ranges) : nothing;
+    const heading = !lamps.length && this._history?.key ? 'connection' : presets !== nothing ? 'quick_presets' : 'allLights';
 
     return html`
       <section id="controls" class="panel collective"
         style=${styleMap({ '--tone': tone, '--saturated': hue == null ? 'var(--focus)' : `hsl(${hue} 100% 62%)` })}>
         <div class="panel-heading">
-          <h3>${this._label('allLights')} ${this._targetCount(lamps)}</h3>
+          <h3>${this._label(heading)} ${this._targetCount(lamps)}</h3>
           <button class="close" aria-label=${this._label('close')} @click=${this._closePanel}>${icon('up')}</button>
         </div>
-        ${!adjustable ? html`<span class="status">${this._label(lamps.length ? 'noControls' : 'unavailable')}</span>`
+        ${!lamps.length && this._history?.key
+          ? powerHistory(this.hass, this._headerTarget, this._history.events)
+          : !adjustable ? html`<span class="status">${this._label(lamps.length ? 'noControls' : 'unavailable')}</span>`
           : lamps.some(lamp => !this.isEntityOn(lamp))
             ? html`<span class="status notice">${this._label('willTurnOn')}</span>` : nothing}
+        ${presets}
         ${brightness}
         ${this._modeButtons(tabs, view, tab => { this._groupView = tab; })}
         ${view === 'white' ? html`
@@ -632,6 +669,31 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
         ${speed}
         ${intensity}
       </section>`;
+  }
+
+  _quickPresets(colors, ranges) {
+    const whites = [...ranges.keys()];
+    const looks = LOOKS.filter(({ hs, kelvin }) => hs ? colors.length
+      : whites.some(lamp => kelvin >= ranges.get(lamp).minK && kelvin <= ranges.get(lamp).maxK));
+    if (!looks.length) return nothing;
+    return html`
+      <div class="presets" role="group" aria-label=${this._label('quick_presets')}>
+        ${looks.map(({ key, kelvin, hs, tone }) => {
+          const targets = hs ? colors : whites;
+          const getPayload = lamp => hs ? { hs_color: hs } : temperaturePayload(kelvin, ranges.get(lamp));
+          const active = targets.every(lamp => confirmed(lamp, getPayload(lamp)));
+          return html`
+            <button class="preset" style=${styleMap({ '--tint': tone })} aria-pressed=${active}
+              @click=${() => {
+                this._groupView = hs ? 'colors' : 'white';
+                this._applyToLights(targets, getPayload);
+              }}>
+              ${icon(key)}
+              <span>${this._label(key)} ${this._targetCount(targets)}</span>
+              <small>${hs ? 'RGB' : `${kelvin} K`}</small>
+            </button>`;
+        })}
+      </div>`;
   }
 
   _targetCount(targets) {
@@ -686,7 +748,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     const rgb = this.shouldShowFeature('color', state);
     const white = this._supportsWhite(state) || this.shouldShowFeature('colorTemp', state)
       || this.shouldShowFeature('whiteValue', state);
-    const pending = this._pending.get(state.entity_id)?.get('color')?.payload;
+    const pending = this._adjustments.byLamp.get(state.entity_id)?.get('color')?.payload;
     const preferred = pending?.hs_color ? 'rgb'
       : pending?.color_temp_kelvin || pending?.color_temp || pending?.white ? 'white' : prefs.mode;
     const mode = !rgb || (white && preferred === 'white') ? 'white' : 'rgb';
@@ -798,7 +860,9 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
 
   // A local HS wheel keeps opening a light independent of HA's lazy more-info dialog.
   _createColorPicker(state, pick) {
-    const [hue, saturation] = this._dragValue(state, 'wheel', state.attributes.hs_color || [0, 0]);
+    const [hue, current] = this._dragValue(state, 'wheel', state.attributes.hs_color || [0, 0]);
+    const saturation = state.attributes.hs_color || this._drag?.key === 'wheel'
+      ? this._dragValue(state, 'saturation', current) : current;
     const angle = (hue - 90) * Math.PI / 180;
     const x = 50 + Math.cos(angle) * saturation / 2;
     const y = 50 + Math.sin(angle) * saturation / 2;
@@ -842,7 +906,12 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
   }
 
   _dragValue(state, key, fallback) {
-    return this._drag?.id === state.entity_id && this._drag.key === key ? this._drag.value : fallback;
+    const drag = this._drag;
+    if (drag?.key !== key) return fallback;
+    if (drag.id === state.entity_id) return drag.value;
+    if (drag.id !== ALL || !state.entity_id.startsWith('light.') || !this.isEntityOn(state)) return fallback;
+    const feature = { wheel: 'color', saturation: 'color', brightness: 'brightness', color_temp: 'colorTemp' }[key];
+    return feature && this.shouldShowFeature(feature, state, true) ? drag.value : fallback;
   }
 
   _range(state, key, iconName, min, max, initial, change, group) {
@@ -867,6 +936,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
         <input type="range" min=${min} max=${max} .value=${String(value)}
           aria-label=${title} aria-valuetext=${text} style="--fill: ${fill}%"
           @input=${e => { this._drag = { id: state.entity_id, key, value: e.target.valueAsNumber }; }}
+          @pointercancel=${() => { this._drag = null; }}
           @change=${e => { change(e); this._drag = null; }}>
         ${showPercent || mixed || key === 'color_temp' ? html`<span class="value">${text}</span>` : nothing}
       </label>
@@ -1075,40 +1145,24 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
   _queueCommand(ids, payload, state) {
     // Power and effect commands supersede all pending adjustments to these devices.
     if (state || payload.effect) {
-      ids.forEach(id => this._cancelPending(id));
+      ids.forEach(id => this._adjustments.cancel(id));
       this._executeService(payload, ids, state);
       this.requestUpdate();
       return;
     }
 
-    // Moving a brightness slider must not discard a preceding color adjustment.
-    // Different color representations, however, supersede each other.
-    const channel = ['brightness', 'speed', 'intensity'].find(key => key in payload) || 'color';
-    // Each lamp can leave a pending batch independently. An individual override
-    // must not cancel the group adjustment for the other lamps.
-    const command = { payload, ids: new Set(ids) };
-    for (const id of ids) {
-      this._cancelPending(id, channel);
-      const pending = this._pending.get(id) || new Map();
-      pending.set(channel, command);
-      this._pending.set(id, pending);
-    }
-    const delay = Number.isFinite(this.config.service_debounce_ms)
-      && this.config.service_debounce_ms >= 0
-      ? this.config.service_debounce_ms
-      : SERVICE_DEBOUNCE_MS;
-    command.timer = setTimeout(() => {
-      const targets = [...command.ids];
-      targets.forEach(id => this._cancelPending(id, channel));
-      this._executeService(payload, targets, state);
-      this.requestUpdate();
-    }, delay);
-    this.requestUpdate();
+    // Debounce before sending, then wait for a matching state per lamp.
+    const delay = this.config.service_debounce_ms;
+    const transition = Math.max(0, parseFloat(this.config.transition) || 0);
+    this._adjustments.queue(ids, payload,
+      Number.isFinite(delay) && delay >= 0 ? delay : defaultConfig.service_debounce_ms,
+      REPORT_TIMEOUT_MS + transition * 1000,
+      targets => this._executeService(payload, targets));
   }
 
   async _executeService(payload, ids, state) {
     const targets = ids.filter(id => !this._isUnavailable(this.hass.states[id]));
-    if (!targets.length) return;
+    if (!targets.length) return false;
     let entityType = targets[0].split('.')[0];
     if (entityType === 'group') entityType = 'homeassistant';
 
@@ -1127,10 +1181,12 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
         ...payload,
       });
       if (this._commandError?.ids.some(current)) this.clearError();
+      return true;
     } catch (error) {
       const failed = targets.filter(current);
       const message = typeof error === 'string' ? error : error?.message;
       if (failed.length) this._commandError = { ids: failed, message };
+      return false;
     } finally {
       targets.filter(current).forEach(id => this._requests.delete(id));
     }

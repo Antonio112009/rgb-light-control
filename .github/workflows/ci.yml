@@ -35,6 +35,9 @@ jobs:
       - name: Lint
         run: npm run lint:check
 
+      - name: Test card controls
+        run: node --test tests/*.test.mjs
+
       - name: Build
         run: npm run build
 

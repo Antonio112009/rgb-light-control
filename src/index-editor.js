@@ -166,7 +166,9 @@ export default class LightEntityCardEditor extends LitElement {
     const entries = lightEntries(this._config);
     const available = Object.keys(this.hass.states)
       .filter(id => /^(light|switch|group)\./.test(id) && !entries.some(e => e.entity === id)).sort();
-    const count = lightsToShow(this._config, this.hass.states).length;
+    const devices = lightsToShow(this._config, this.hass.states);
+    const count = devices.length;
+    const multi = devices.filter(({ state }) => state.entity_id.startsWith('light.')).length > 1;
     const single = count === 1;
     const { layout, showNames } = tileLayout(this._config);
     const group = Array.isArray(this.hass.states[this._config.entity]?.attributes.entity_id);
@@ -214,7 +216,21 @@ export default class LightEntityCardEditor extends LitElement {
         ${this._config.hide_header || this._config.header_power === 'hidden' ? nothing : this._powerTarget()}
         ${single ? nothing : this._powerOption('tile_power', this._label('tile_power'), TILE_POWER,
           this._config.tile_power ?? defaultConfig.tile_power, tile_power => this._change({ tile_power }))}
-        ${this._checkbox('expanded', single)}
+        ${multi ? html`
+          <label class="option power-option">
+            <span>${this._label('onLoad')}</span>
+            <select name="expanded" @change=${e => {
+              const value = e.target.value;
+              this._change({ expanded: value === 'all' ? 'all' : value === 'first' });
+            }}>
+              <option value="closed" .selected=${!this._config.expanded}>${this._label('closed')}</option>
+              <option value="first" .selected=${this._config.expanded === true}>${this._label('first')}</option>
+              <option value="all" .selected=${this._config.expanded === 'all'}>${this._label('allLights')}</option>
+            </select>
+          </label>
+          ${this._checkbox('quick_presets')}
+          ${this._config.header_power_entity && !this._config.hide_header && this._config.header_power !== 'hidden'
+            ? this._checkbox('show_power_history') : nothing}` : this._checkbox('expanded', single)}
         ${this._checkbox('show_slider_percent')}
         ${this._checkbox('full_width_sliders')}
       </details>
@@ -228,7 +244,7 @@ export default class LightEntityCardEditor extends LitElement {
         ${['show_header_icon', 'hide_header', 'child_card', 'force_features'].map(key => this._checkbox(key))}
         ${entries.length > 1 ? this._tileOverrides(entries) : nothing}
         <div class="fields">
-          ${['min_color_temp_kelvin', 'max_color_temp_kelvin', 'transition'].map(key => this._field(key, key, true))}
+          ${['min_color_temp_kelvin', 'max_color_temp_kelvin', 'transition', 'service_debounce_ms'].map(key => this._field(key, key, true))}
         </div>
         <h3>${this._label('icons')}</h3>
         <div class="fields">
