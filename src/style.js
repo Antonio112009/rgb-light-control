@@ -107,6 +107,73 @@ export default css`
   .fixed-white { max-width: 100%; }
   .targets { color: var(--muted); font-size: 12px; font-weight: 500; }
   .notice { margin-top: -6px; font-size: 12px; }
+  .presets {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(80px, 100%), 1fr));
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  @container (min-width: 361px) and (max-width: 380px) {
+    .presets { grid-template-columns: repeat(auto-fit, minmax(74px, 1fr)); }
+  }
+  .preset {
+    flex-direction: column;
+    gap: 1px;
+    min-height: 76px;
+    background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--tint) 28%, transparent), transparent 88%),
+      var(--soft);
+    font-size: 13px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    border-radius: 13px;
+  }
+  .preset svg { margin-bottom: 4px; color: color-mix(in srgb, var(--tint) 68%, var(--ink)); }
+  .preset small { color: var(--muted); font-size: 11px; font-weight: 500; }
+  .preset[aria-pressed=true] { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--tint) 70%, var(--ink)); }
+  @container (max-width: 360px) {
+    .presets:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .preset { min-height: 72px; }
+  }
+  .supply {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px;
+    border-radius: 13px;
+    background: var(--soft);
+  }
+  .supply svg { color: var(--muted); }
+  .history {
+    display: grid;
+    gap: 0;
+    justify-content: stretch;
+    text-align: start;
+    padding: 10px 6px 2px;
+    font-size: 13px;
+  }
+  .history-title, .ticks, .session {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .history-title { font-weight: 500; flex-wrap: wrap; }
+  .history-title strong { margin-inline-start: auto; }
+  .history-title svg, .session span + span, .ticks, .recent { color: var(--muted); }
+  .recent { margin-block: 18px 3px; font-weight: 500; font-size: 12px; }
+  .ticks { font-size: 11px; margin-top: 5px; }
+  .timeline {
+    display: block;
+    position: relative;
+    height: 16px;
+    overflow: hidden;
+    margin-top: 12px;
+    border-radius: 5px;
+    background: repeating-linear-gradient(90deg, var(--line) 0 calc(100% / 48 - 1px), transparent 0 calc(100% / 48));
+  }
+  .timeline span { position: absolute; background: var(--focus); height: 100%; min-width: 2px; }
+  .session { padding: 9px 0; }
+  .session + .session { border-top: 1px solid var(--line); }
   @container (max-width: 480px) {
     .group-header:has(.group-select + .label) { flex-wrap: wrap; }
     .group-header .group-select:has(+ .label) { order: 1; flex-basis: 100%; max-width: none; margin: 0; }
@@ -366,6 +433,10 @@ export default css`
   ha-icon { --mdc-icon-size: 18px; }
   .range-title ha-icon { color: var(--muted); }
   .value { text-align: end; }
+  .range:not(.wide) .value { min-width: 4.2ch; white-space: nowrap; }
+  .range.color_temp:not(.wide) .value { min-width: 6.5ch; }
+  .collective .range:not(.wide) .value { min-width: 8.5ch; }
+  .collective .color_temp:not(.wide) .value { min-width: 12ch; }
   .wide { grid-template-columns: minmax(0, 1fr) auto; }
   .wide input { grid-column: 1 / -1; grid-row: 2; }
   .wide .value { grid-row: 1; grid-column: 2; }
@@ -493,6 +564,7 @@ export default css`
     .range { column-gap: 6px; }
   }
   @media (hover: hover) {
+    .preset:hover, .history:hover { background-color: color-mix(in srgb, var(--ink) 9%, var(--surface)); }
     .power:hover:not(:disabled), .group-select:hover, .fixed-white:hover, .close:hover, .dismiss:hover, .modes [aria-pressed=false]:hover,
     .tiles button.summary:hover { background-color: color-mix(in srgb, var(--ink) 6%, transparent); }
     .single button.summary:hover { color: var(--focus); }
