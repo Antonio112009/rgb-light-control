@@ -143,7 +143,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
       const { state } = light;
       const id = state.entity_id;
       const prefs = this._preferences.get(id) || {
-        view: 'colors', colors: new LampColors(id, this.hass.user?.id),
+        view: 'colors', colors: new LampColors(),
       };
       this._preferences.set(id, prefs);
       // Render pending values without modifying Home Assistant's state objects.
@@ -415,47 +415,23 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
       name, on, disabled, external: true,
       toggle: () => {
         // A pending slider update must not turn a lamp back on after power-off.
-        if (on) this._lights.forEach(({ state }) => this._beforePowerOff(state));
+        if (on) this._lights.forEach(({ state }) => this._adjustments.cancel(state.entity_id));
         this._queueCommand([id], {}, on ? CMD_OFF : CMD_ON);
       },
     });
   }
 
-  _beforePowerOff(state) {
-    if (!this._inEffectMode(state)) this._preferences.get(state.entity_id).colors.remember(state);
-    this._adjustments.cancel(state.entity_id);
-  }
-
-  _powerOnPayload(state) {
-    if (!state.entity_id.startsWith('light.') || this._inEffectMode(state)) return {};
-    const { colors, offMode } = this._preferences.get(state.entity_id);
-    const mode = offMode || colors.mode;
-    // With no remembered value, keep the device's own power-on behavior.
-    if (!offMode && !(mode === 'rgb' ? colors.hs : colors.kelvin)) return {};
-    if (mode === 'rgb' && !this.shouldShowFeature('color', state, true)) return {};
-    if (mode === 'white' && !this.shouldShowFeature('colorTemp', state, true) && !this._supportsWhite(state)) return {};
-    return this._modePayload(state, mode) || {};
-  }
-
   _toggleAll(lights, turnOn) {
     const byDomain = new Map();
     for (const { state } of lights) {
-      if (!turnOn) this._beforePowerOff(state);
+      this._adjustments.cancel(state.entity_id);
       if (!this._isUnavailable(state) && this.isEntityOn(state) !== turnOn) {
         const domain = state.entity_id.split('.')[0];
         if (!byDomain.has(domain)) byDomain.set(domain, []);
-        byDomain.get(domain).push(state);
+        byDomain.get(domain).push(state.entity_id);
       }
     }
-    for (const [domain, states] of byDomain) {
-      if (turnOn && domain === 'light') {
-        for (const { ids, payload } of lightBatches(states, lamp => this._powerOnPayload(lamp))) {
-          this._queueCommand(ids, payload, CMD_ON);
-        }
-      } else {
-        this._queueCommand(states.map(state => state.entity_id), {}, turnOn ? CMD_ON : CMD_OFF);
-      }
-    }
+    for (const ids of byDomain.values()) this._queueCommand(ids, {}, turnOn ? CMD_ON : CMD_OFF);
   }
 
   _statusParts(state) {
@@ -783,7 +759,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     const white = this._supportsWhite(state) || this.shouldShowFeature('colorTemp', state)
       || this.shouldShowFeature('whiteValue', state);
     const active = this.isEntityOn(state) || this._adjustments.byLamp.get(state.entity_id)?.has('color');
-    const preferred = active ? lightMode(state.attributes) : prefs.offMode || prefs.colors.mode;
+    const preferred = active ? lightMode(state.attributes) : prefs.offMode || lightMode(state.attributes) || prefs.colors.mode;
     const mode = !rgb || (white && preferred === 'white') ? 'white' : 'rgb';
     const view = mode === 'white' ? 'white' : this.config.color_picker ? prefs.view : 'colors';
     const tabs = [];
@@ -792,16 +768,6 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
       tabs.push('colors');
       if (this.config.color_picker) tabs.push('wheel');
     }
-    if (!active) {
-      const attrs = { ...state.attributes };
-      if (prefs.colors.hs) attrs.hs_color = prefs.colors.hs;
-      if (prefs.colors.kelvin) {
-        attrs.color_temp_kelvin = prefs.colors.kelvin;
-        attrs.color_temp = Math.round(MIRED_KELVIN_FACTOR / prefs.colors.kelvin);
-      }
-      state = { ...state, attributes: attrs };
-    }
-
     return html`
       ${this._createSlider(state, 'brightness')}
       ${this._modeButtons(tabs, view, tab => {
@@ -836,18 +802,14 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
       </div>`;
   }
 
-  _modePayload(state, mode) {
-    const colors = this._preferences.get(state.entity_id).colors;
-    const range = this.shouldShowFeature('colorTemp', state, true) ? this._getColorTempRange(state) : null;
-    return colors.restore(mode, state.attributes, range, this._isFixedWhite());
-  }
-
   _switchPayload(lamp, view) {
     const mode = view === 'white' ? 'white' : 'rgb';
     if (!needsMode(lamp, mode)) return;
     // A slider or wheel selection may still be waiting for its first report.
-    this._preferences.get(lamp.entity_id).colors.remember(lamp);
-    return this._modePayload(lamp, mode);
+    const { colors } = this._preferences.get(lamp.entity_id);
+    colors.remember(lamp);
+    const range = this.shouldShowFeature('colorTemp', lamp, true) ? this._getColorTempRange(lamp) : null;
+    return colors.restore(mode, lamp.attributes, range, this._isFixedWhite());
   }
 
   _palette(state, view, pick) {
@@ -1130,9 +1092,8 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
   }
 
   _setToggle(stateObj) {
-    const on = this.isEntityOn(stateObj);
-    if (on) this._beforePowerOff(stateObj);
-    this._callService(on ? {} : this._powerOnPayload(stateObj), stateObj, on ? CMD_OFF : CMD_ON);
+    const newState = this.isEntityOn(stateObj) ? CMD_OFF : CMD_ON;
+    this._callService({}, stateObj, newState);
   }
 
   _setEffect(event, stateObj) {

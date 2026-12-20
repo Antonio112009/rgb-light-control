@@ -8,45 +8,29 @@ const hs = (h, s = 80) => ({ color_mode: 'hs', hs_color: [h, s] });
 const white = k => ({ color_mode: 'color_temp', color_temp_kelvin: k, hs_color: [30, 15] });
 const range = { minK: 2200, maxK: 6500, usesKelvin: true };
 
-function browser(t) {
-  const entries = new Map();
-  const old = globalThis.window;
-  globalThis.window = { localStorage: {
-    getItem: key => entries.get(key) ?? null,
-    setItem: (key, value) => entries.set(key, value),
-  } };
-  t.after(() => {
-    if (old === undefined) delete globalThis.window;
-    else globalThis.window = old;
-  });
-  return entries;
-}
-
-test('RGB survives white, off, a missing device, a page reload and a new white report', t => {
-  browser(t);
-  const lamp = new LampColors('light.a', 'user');
+test('each card starts from HA and follows later reports from other controllers', () => {
+  const lamp = new LampColors();
   const original = hs(193.4, 75.6);
   lamp.remember(on(original));
   original.hs_color[0] = 0;
   lamp.remember(on(white(4610)));
   for (const state of ['off', 'unknown', 'unavailable']) lamp.remember({ state, attributes: hs(25) });
-  const fresh = new LampColors('light.a', 'user');
-  assert.equal(fresh.mode, 'white');
-  assert.deepEqual(fresh.restore('white', {}, range), { color_temp_kelvin: 4610 });
-  fresh.remember(on(white(3200)));
-  assert.deepEqual(fresh.restore('rgb', {}), { hs_color: [193.4, 75.6] });
-  fresh.remember(on(hs(340)));
-  assert.deepEqual(fresh.restore('white', {}, range), { color_temp_kelvin: 3200 });
-  assert.equal(new LampColors('light.a', 'user').mode, 'rgb');
-  assert.equal(new LampColors('light.a', 'other').hs, undefined);
-  assert.equal(new LampColors('light.b', 'user').hs, undefined);
+  assert.deepEqual(lamp.restore('rgb', {}), { hs_color: [193.4, 75.6] });
+  const fresh = new LampColors();
+  assert.equal(fresh.hs, undefined);
+  assert.equal(fresh.kelvin, undefined);
+  for (const card of [lamp, fresh]) {
+    card.remember(on(hs(340)));
+    card.remember(on(white(3200)));
+    assert.deepEqual(card.restore('white', {}, range), { color_temp_kelvin: 3200 });
+    assert.deepEqual(card.restore('rgb', {}), { hs_color: [340, 80] });
+  }
 });
 
-test('mixed group returns to each previous color without waking lamps or resending RGB', t => {
-  browser(t);
+test('mixed group returns to each previous color without waking lamps or resending RGB', () => {
   const states = ['a', 'b', 'c', 'd', 'e', 'f'].map(id => on(white(3300), 'light.' + id));
-  const memories = states.map(({ entity_id }, i) => {
-    const memory = new LampColors(entity_id, 'user');
+  const memories = states.map((_, i) => {
+    const memory = new LampColors();
     memory.remember(on(hs(i === 1 ? 110 : 280)));
     memory.remember(on(white(3300)));
     return memory;
@@ -67,7 +51,7 @@ test('mixed group returns to each previous color without waking lamps or resendi
 });
 
 test('white modes never overwrite the last hue and respect Kelvin and mired limits', () => {
-  const memory = new LampColors('light.a');
+  const memory = new LampColors();
   memory.remember(on(hs(283)));
   memory.remember(on({ color_temp: 250, hs_color: [29, 12] }));
   assert.deepEqual(memory.restore('white', {}, { ...range, maxK: 3100 }), { color_temp_kelvin: 3100 });
@@ -83,19 +67,17 @@ test('white modes never overwrite the last hue and respect Kelvin and mired limi
   assert.deepEqual(memory.restore('rgb', {}), { hs_color: [283, 80] });
 });
 
-test('invalid or blocked storage falls back safely and no arbitrary fields are sent', t => {
-  const entries = browser(t);
-  const { key } = new LampColors('light.a');
-  for (const invalid of ['{', '{"hs":[800,-7],"kelvin":-1}', '{"hs":[0,70,88],"mode":"invalid"}']) {
-    entries.set(key, invalid);
-    const lamp = new LampColors('light.a');
-    assert.deepEqual(lamp.restore('rgb', {}), { hs_color: [0, 100] });
-    assert.deepEqual(lamp.restore('white', {}, range), { color_temp_kelvin: 4350 });
-  }
-  entries.set(key, '{"mode":"rgb","hs":[0,0],"entity_id":"light.other","brightness":200}');
-  assert.deepEqual(new LampColors('light.a').restore('rgb', {}), { hs_color: [0, 0] });
-  Object.defineProperty(window, 'localStorage', { get() { throw Error('Blocked'); } });
-  const lamp = new LampColors('light.a');
+test('no browser storage reads or writes during RGB and white changes', t => {
+  const old = globalThis.window;
+  let accesses = 0;
+  globalThis.window = { get localStorage() { accesses++; throw Error('unexpected storage use'); } };
+  t.after(() => {
+    if (old === undefined) delete globalThis.window;
+    else globalThis.window = old;
+  });
+  const lamp = new LampColors();
   lamp.remember(on(hs(170)));
+  lamp.remember(on(white(3500)));
   assert.deepEqual(lamp.restore('rgb', {}), { hs_color: [170, 80] });
+  assert.equal(accesses, 0);
 });
