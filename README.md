@@ -1,11 +1,13 @@
 # RGB Light Controller
 
-A feature-rich custom card for [Home Assistant](https://www.home-assistant.io/) that gives you full control over any light or switch entity.
+Control one light or a roomful of lights and switches in one [Home Assistant](https://www.home-assistant.io/) dashboard card. Tap a tile to open its controls, then tap it again to collapse them. The power button in the panel controls only the selected device.
 
 [![GitHub Release][releases-shield]][releases]
-[![License][license-shield]](LICENSE.md)
+[![License][license-shield]](LICENSE)
 ![Project Maintenance][maintenance-shield]
 [![HACS][hacs-shield]][hacs]
+
+[Install](#installation) · [Set up four lights](#one-card-for-several-lights) · [Choose a layout](#tile-layouts) · [Troubleshooting](#availability-and-errors) · [Инструкция на русском](README.ru.md)
 
 <p align="center">
   <img src="images/full-lamp-set.png" alt="RGB Light Controller card" width="400" />
@@ -39,31 +41,118 @@ A feature-rich custom card for [Home Assistant](https://www.home-assistant.io/) 
 - Effects list from custom entries, an `input_select` entity, or the light's built-in effects
 
 **Layout & UI**
-- Compact card mode for grouped entities
+- Adjustable grid with live brightness, color, temperature, effect and availability
+- One shared panel with independent mode and palette settings for each light
+- Visual editor for adding, naming and reordering devices
 - Full-width sliders option
 - Customizable header, icons, and per-slider visibility
 - Child card mode (nested inside other cards)
-- Multi-language support
+- English and Russian labels, with colors inherited from the dashboard theme
 
 ## Installation
 
-Install via [HACS](https://hacs.xyz/) (search for **RGB Light Controller**).
+1. In HACS, search for **RGB Light Controller**. If it is missing, open **⋮ → [Custom repositories](https://www.hacs.xyz/docs/faq/custom_repositories/)**, enter `https://github.com/Antonio112009/rgb-light-control`, choose **Dashboard** and select **Add**.
+2. Open the card in HACS, select **Download** and reload your browser. For an existing installation, install the update and reload the dashboard.
+3. Edit your dashboard and choose **Add card → RGB Light Controller**. Select your first light in the editor. To paste a YAML example, choose **Manual** and replace the example IDs with your own.
 
-For help, visit the [community support thread](https://community.home-assistant.io/t/light-entity-card/96146).
+<details>
+<summary>Manual installation without HACS</summary>
+
+Download [rgb-light-controller.js from the latest release](https://github.com/Antonio112009/rgb-light-control/releases/latest/download/rgb-light-controller.js) into the `www` folder next to `configuration.yaml`. Restart Home Assistant if you just created that folder. Under **Settings → Dashboards → ⋮ → Resources**, register `/local/rgb-light-controller.js` as a **JavaScript module**. Reload the page. See [Home Assistant's resource guide](https://contributors.home-assistant.io/frontend/custom-ui/resources/) for YAML-managed dashboards.
+
+</details>
 
 ## Quick start
 
 ```yaml
-type: custom:light-entity-card
+type: custom:rgb-light-controller
 entity: light.living_room
 ```
+
+### One card for several lights
+
+Use **Add a light or switch** for each additional device. Edit the name above an entity ID to give it a label just for this card. The arrows change the order. For a room with four corner lights, choose **Layout → Compact**, two columns and **Show names**. Keep **Power on tiles** hidden to open the controls with a tap.
+
+<p align="center">
+  <img src="images/compact.png" alt="Four compact light tiles with one power button in the header" width="400" />
+</p>
+
+```yaml
+type: custom:rgb-light-controller
+header: Living room
+entities:
+  - entity: light.light_front_left
+    name: Front left
+  - entity: light.light_front_right
+    name: Front right
+  - light.light_rear_left
+  - light.light_rear_right
+columns: 2
+header_power: icon
+tile_power: hidden
+tile_layout: compact
+expanded: false
+persist_features: true
+show_slider_percent: true
+full_width_sliders: true
+```
+
+**All lights** opens shared controls when the card shows at least two light entities. Tap a tile to return to individual control. Opening the group and browsing its tabs leave the lights unchanged.
+
+- Changing a value applies it to every compatible light, **including lights that are off**. Those lights turn on. Switches, missing devices and unavailable lights receive no adjustments.
+- A range such as `38–75%` shows different levels across the lights. A count such as `2/4` tells you how many lamps support that control and are available.
+- Choose a preset or use the wheel to match colors. Adjusting only saturation keeps each lamp's hue. The temperature slider uses the shared Kelvin range when possible and respects each device's limits.
+
+### Tile layouts
+
+| Layout | On the tile | YAML value |
+| --- | --- | --- |
+| Standard | A large icon above the name and status | `standard` |
+| Compact | A smaller icon beside the name and status when space allows | `compact` |
+| Bulbs | A colored bulb, with the status in the panel | `icons` |
+
+For four bulbs in one row, set these options in the example above. Toggle **Show names** in any layout. Tapping a bulb always identifies the selected device in the panel.
+
+```yaml
+tile_layout: icons
+columns: 4
+show_names: false
+```
+
+<p align="center">
+  <img src="images/icons.png" alt="Four bulbs in one row with names hidden" width="400" />
+</p>
+
+### Availability and errors
+
+An unlit bulb means **Off**, a crossed-out bulb means **Unavailable**, and a question mark means **Unknown**. Tap a warning icon in a grid to see the name, status and entity ID. Group commands skip unavailable and unknown devices. Controls return when Home Assistant reports a usable state.
+
+If Home Assistant rejects a command, the card displays **Command failed** with the target names and any message it receives. Dismiss the message or repeat the action after checking the device. A successful retry clears the warning. For a local test, use the [device simulator](#development).
+
+### Power controls
+
+The top-right power button turns off every light and switch that is on. Once all are off, it turns them on together. **Layout** lets you hide this button or replace it with a labeled button or switch. **All lights** remains available for shared adjustments.
+
+Tiles open the individual panel without changing power. For quick access, choose an icon or switch under **Layout → Power on tiles**. Under **Advanced → Power on individual tiles**, you can override that choice for each device in an explicit list. This example gives just the reading lamp a shortcut.
+
+```yaml
+type: custom:rgb-light-controller
+header_power: icon
+tile_power: hidden
+entities:
+  - entity: light.reading_lamp
+    tile_power: switch
+  - light.ceiling
+```
+
+For an existing Home Assistant group, set `entity` to the group ID. The card expands its members automatically. Set `consolidate_entities: true` to control the group as one device. An explicit `entities` list keeps the targets in the order you specify, including any groups.
 
 ## Configuration examples
 
 **Custom effects list**
 
 ```yaml
-type: custom:light-entity-card
+type: custom:rgb-light-controller
 entity: light.downstairs
 effects_list:
   - effect1
@@ -73,7 +162,7 @@ effects_list:
 **Effects from an input_select**
 
 ```yaml
-type: custom:light-entity-card
+type: custom:rgb-light-controller
 entity: light.downstairs
 effects_list: input_select.custom_effect_list
 ```
@@ -81,16 +170,16 @@ effects_list: input_select.custom_effect_list
 **Compact grouped card**
 
 ```yaml
-type: custom:light-entity-card
+type: custom:rgb-light-controller
 entity: light.downstairs
-shorten_cards: true
+tile_layout: compact
 consolidate_entities: true
 ```
 
 **Full-width sliders with percentages**
 
 ```yaml
-type: custom:light-entity-card
+type: custom:rgb-light-controller
 entity: light.strip
 full_width_sliders: true
 show_slider_percent: true
@@ -100,13 +189,20 @@ show_slider_percent: true
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
-| `type` | string | **required** | `custom:light-entity-card` |
-| `entity` | string | **required** | Light or switch entity ID |
-| `header` | string | entity name | Custom header text |
-| `hide_header` | boolean | `false` | Hide the card header and toggle |
-| `show_header_icon` | boolean | `false` | Show entity icon in the header |
+| `type` | string | **required** | `custom:rgb-light-controller` |
+| `entity` | string | one of `entity` or `entities` | Light, switch or group entity ID |
+| `entities` | list | one of `entity` or `entities` | IDs or objects with `entity`, optional `name` and optional `tile_power` |
+| `header_power` | string | `icon` for several devices, `switch` for one | Header control style. Choose `icon`, `label`, `switch` or `hidden`. A standalone light with hidden header power keeps its power button in the expanded panel |
+| `tile_power` | string | `hidden` | Optional power shortcuts in a multi-device grid. Choose `hidden`, `icon` or `switch` |
+| `tile_layout` | string | `standard` | Choose `standard`, `compact` or `icons` |
+| `show_names` | boolean | On except in `icons` | Show device names on the tiles. Hidden names remain available in the panel and to screen readers |
+| `columns` | number | `2` | 1 to 4 columns, limited by device count. Cards at most 248 px wide use fewer columns to keep targets tappable |
+| `expanded` | boolean | auto | Open the first light on load. Defaults to open for a single device and closed for multiple devices |
+| `header` | string | entity name or Lights | Custom card title |
+| `hide_header` | boolean | `false` | Hide the header and its power control. A single light keeps its controls open |
+| `show_header_icon` | boolean | `false` | Show an icon in single mode and use custom device icons on tiles |
 | `child_card` | boolean | `false` | Remove padding for nesting inside another card |
-| `shorten_cards` | boolean | `false` | Compact card layout |
+| `shorten_cards` | boolean | `false` | Legacy compact layout option. An explicit `tile_layout` takes precedence |
 | `consolidate_entities` | boolean | `false` | Merge a group entity into one card |
 | `persist_features` | boolean | `false` | Always show controls even when the light is off |
 | `force_features` | boolean | `false` | Force-show all available controls |
@@ -114,7 +210,7 @@ show_slider_percent: true
 | `color_temp` | boolean | `true` | Show color temperature slider (Kelvin) |
 | `white_value` | boolean | `true` | Show white channel slider |
 | `warm_white_value` | boolean | `true` | Show warm white channel slider |
-| `color_picker` | boolean | `true` | Show the color picker |
+| `color_picker` | boolean | `true` | Enable the color wheel alongside the preset colors |
 | `effects_list` | list/string/bool | `false` | Custom effects list, `input_select` entity, or `true` for built-in |
 | `speed` | boolean | `true` | Show speed slider |
 | `intensity` | boolean | `true` | Show intensity slider |
@@ -124,6 +220,7 @@ show_slider_percent: true
 | `min_color_temp_kelvin` | number | auto | Override minimum Kelvin for color temp slider |
 | `max_color_temp_kelvin` | number | auto | Override maximum Kelvin for color temp slider |
 | `transition` | number | `0` | Transition duration in seconds |
+| `service_debounce_ms` | number | `250` | Delay for repeated slider and color changes. Power and effect commands are immediate |
 | `brightness_icon` | string | `weather-sunny` | Brightness slider icon |
 | `white_icon` | string | `file-word-box` | White channel slider icon |
 | `warm_white_icon` | string | `weather-sunset` | Warm white channel slider icon |
@@ -138,15 +235,20 @@ npm install
 npm run start
 ```
 
-This starts a local dev server with a mock Home Assistant environment where you can test the card without a real HA instance.
+The local preview uses simulated devices. Expand **Card YAML** to copy the configuration. Append `?compact` or `?icons` to the preview URL to try the two smaller layouts.
+
+- In **Device simulator**, choose a device and set **State** to **Unavailable** or **Unknown**. Set it back to **On** or **Off** to restore controls. Try `?compact&offline` or `?icons&unknown` to start with a warning.
+- Set **Next command** to **Fail** on an available device, then adjust its brightness or power. The simulator rejects that command once. Try `?compact&error` to start with the first lamp ready for this test.
 
 <p align="center">
   <img src="images/dev-preview.png" alt="Development preview" width="700" />
 </p>
 
-To build for production:
+Run the configuration tests, lint checks and production build with
 
 ```bash
+node --test
+npm run lint
 npm run build
 ```
 
