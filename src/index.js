@@ -2,7 +2,7 @@ import { LitElement, html, nothing } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { styleMap } from 'lit/directives/style-map.js';
-import { headerPower, lightEntries, lightsToShow, lightTone, tileLayout } from './lights.mjs';
+import { headerPower, headerPowerTarget, lightEntries, lightsToShow, lightTone, tileLayout } from './lights.mjs';
 import { levels, lightBatches, temperatureLimits, temperaturePayload } from './group.mjs';
 import { isRussian, label } from './labels';
 import { icon } from './icons';
@@ -113,6 +113,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
   willUpdate() {
     if (!this.config || !this.hass) return;
     this._lights = lightsToShow(this.config, this.hass.states);
+    this._headerTarget = headerPowerTarget(this.config, this.hass.states);
     const ids = new Set(this._lights.map(({ state }) => state.entity_id));
     if (this._drag && this._drag.id !== ALL
       && (!ids.has(this._drag.id) || this._isUnavailable(this.hass.states[this._drag.id]))) {
@@ -124,10 +125,11 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     for (const id of this._pending.keys()) {
       if (!ids.has(id) || this._isUnavailable(this.hass.states[id])) this._cancelPending(id);
     }
+    const activeTarget = id => (ids.has(id) || id === this._headerTarget?.id) && !this._isUnavailable(this.hass.states[id]);
     for (const id of this._requests.keys()) {
-      if (!ids.has(id) || this._isUnavailable(this.hass.states[id])) this._requests.delete(id);
+      if (!activeTarget(id)) this._requests.delete(id);
     }
-    if (this._commandError && !this._commandError.ids.some(id => ids.has(id) && !this._isUnavailable(this.hass.states[id]))) {
+    if (this._commandError && !this._commandError.ids.some(activeTarget)) {
       this.clearError();
     }
     for (const light of this._lights) {
@@ -332,6 +334,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
   _errorMessage() {
     const { ids, message } = this._commandError;
     const names = this._lights.filter(({ state }) => ids.includes(state.entity_id)).map(({ title }) => title);
+    if (!names.length && this._headerTarget) names.push(this._headerTarget.name);
     return html`
       <div class="command-error" role="alert">
         ${icon('alert')}
@@ -355,9 +358,10 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     const on = lights.filter(({ state }) => this.isEntityOn(state)).length;
     const title = this.config.header || this.hass.states[this.config.entity]?.attributes.friendly_name
       || this._label('lights');
+    const unavailable = lights.every(({ state }) => this._isUnavailable(state));
     const count = isRussian(this.hass)
-      ? `Включено ${on} из ${lights.length}`
-      : `${on} of ${lights.length} on`;
+      ? unavailable ? `Недоступно ${lights.length} из ${lights.length}` : `Включено ${on} из ${lights.length}`
+      : unavailable ? `${lights.length} unavailable` : `${on} of ${lights.length} on`;
 
     return html`
       <header class="group-header">
@@ -366,13 +370,25 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
           <span class="status">${count}</span>
         </div>
         ${groupButton}
-        ${this._powerControl(headerPower(this.config, false), {
+        ${this._headerTarget ? this._externalPower(headerPower(this.config, false)) : this._powerControl(headerPower(this.config, false), {
           on: on > 0,
-          disabled: lights.every(({ state }) => this._isUnavailable(state)),
+          disabled: unavailable,
           toggle: () => this._toggleAll(lights, !on),
         })}
       </header>
     `;
+  }
+
+  _externalPower(style) {
+    const { id, name, on, disabled } = this._headerTarget;
+    return this._powerControl(style, {
+      name, on, disabled, external: true,
+      toggle: () => {
+        // A pending slider update must not turn a lamp back on after power-off.
+        if (on) this._lights.forEach(({ state }) => this._cancelPending(state.entity_id));
+        this._queueCommand([id], {}, on ? CMD_OFF : CMD_ON);
+      },
+    });
   }
 
   _toggleAll(lights, turnOn) {
@@ -418,16 +434,18 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     });
   }
 
-  _powerControl(style, { on, disabled, toggle, name }) {
+  _powerControl(style, { on, disabled, toggle, name, external = false }) {
     if (style === 'hidden') return nothing;
     const action = name ? this._label(on ? 'turnOff' : 'turnOn') : this._label(on ? 'allOff' : 'allOn');
-    const label = name ? `${action} · ${name}` : action;
+    const label = name ? `${disabled ? this._label('unavailable') : action} · ${name}` : action;
     const isSwitch = style === 'switch';
     return html`
-      <button class="power ${name ? 'individual' : 'all'} ${isSwitch ? 'toggle' : style}"
+      <button class="power ${external ? 'external' : name ? 'individual' : 'all'} ${isSwitch ? 'toggle' : style}"
         role=${isSwitch ? 'switch' : nothing} aria-checked=${isSwitch ? on : nothing}
+        aria-pressed=${!isSwitch && !disabled && (!name || external) ? on : nothing}
         aria-label=${isSwitch ? name || this._label('group_power') : label}
         title=${label} ?disabled=${disabled} @click=${toggle}>
+        ${isSwitch && external ? html`<span class="relay-state">${disabled ? '—' : this._label(on ? 'on' : 'off')}</span>` : nothing}
         ${isSwitch ? html`<span class="track"></span>` : icon('power')}
         ${style === 'label' ? html`<span>${action}</span>` : nothing}
       </button>
@@ -450,7 +468,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     const status = this._statusParts(state);
     const description = [name, ...status].join(' · ');
     const on = this.isEntityOn(state);
-    const canOpen = !single || (!offline && (power === 'hidden' || this._canAdjust(state)));
+    const canOpen = !single || (!offline && (Boolean(this._headerTarget) || power === 'hidden' || this._canAdjust(state)));
     const active = this._selected === id;
     const symbol = offline ? state.state === 'unknown' ? 'unknown' : 'offline'
       : id.startsWith('switch.') ? 'switch' : 'bulb';
@@ -479,7 +497,8 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
               @click=${() => this._select(active ? null : id)}>
               ${info}${single ? icon(active ? 'up' : 'down') : nothing}
             </button>`}
-        ${single && this.config.hide_header ? nothing : this._lampPower(power, state, name)}
+        ${single && this.config.hide_header ? nothing
+          : single && this._headerTarget ? this._externalPower(power) : this._lampPower(power, state, name)}
       </div>
     `;
   }
@@ -504,7 +523,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     const offline = this._isUnavailable(state);
     if (offline && single) return nothing;
     const canAdjust = !offline && this._canAdjust(state);
-    const panelPower = !offline && (!single || (power === 'hidden' && !this.config.hide_header));
+    const panelPower = !offline && (!single || Boolean(this._headerTarget) || (power === 'hidden' && !this.config.hide_header));
     if (!offline && !panelPower && !canAdjust) return nothing;
     const showTitle = !single || (!this.config.hide_header && !this._appearance.showNames);
     const showStatus = offline || this._appearance.layout === 'icons' || (single && panelPower);

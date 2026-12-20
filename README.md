@@ -131,7 +131,22 @@ If Home Assistant rejects a command, the card displays **Command failed** with t
 
 ### Power controls
 
-The top-right power button turns off every light and switch that is on. Once all are off, it turns them on together. **Layout** lets you hide this button or replace it with a labeled button or switch. **All lights** remains available for shared adjustments.
+By default, the top-right power button turns off every light and switch that is on. Once all are off, it turns them on together. **Layout** lets you hide this button or replace it with a labeled button or switch. **All lights** opens shared adjustments without sending a power command.
+
+#### Control a separate relay
+
+Under **Layout → Power button controls**, choose the entity that supplies power to the lamps. Pick **Switch** for **Group power** to see the relay state. To use YAML, change the header settings of the multi-light example and substitute your relay ID.
+
+```yaml
+header_power: switch
+header_power_entity: switch.studio_power
+```
+
+![Independent relay switch beside All lights](images/relay.png)
+
+The header follows the relay even when every bulb is offline. The relay does not need a tile. Individual controls and **All lights** still address the listed devices. If the relay itself becomes unavailable, its button is disabled. Select **Devices on this card** or remove `header_power_entity` to restore the default.
+
+#### Shortcuts on tiles
 
 Tiles open the individual panel without changing power. For quick access, choose an icon or switch under **Layout → Power on tiles**. Under **Advanced → Power on individual tiles**, you can override that choice for each device in an explicit list. This example gives just the reading lamp a shortcut.
 
@@ -193,6 +208,7 @@ show_slider_percent: true
 | `entity` | string | one of `entity` or `entities` | Light, switch or group entity ID |
 | `entities` | list | one of `entity` or `entities` | IDs or objects with `entity`, optional `name` and optional `tile_power` |
 | `header_power` | string | `icon` for several devices, `switch` for one | Header control style. Choose `icon`, `label`, `switch` or `hidden`. A standalone light with hidden header power keeps its power button in the expanded panel |
+| `header_power_entity` | string | Devices on this card | Direct the header control to one `switch`, `light`, `input_boolean` or `group`. The switch follows that entity's state |
 | `tile_power` | string | `hidden` | Optional power shortcuts in a multi-device grid. Choose `hidden`, `icon` or `switch` |
 | `tile_layout` | string | `standard` | Choose `standard`, `compact` or `icons` |
 | `show_names` | boolean | On except in `icons` | Show device names on the tiles. Hidden names remain available in the panel and to screen readers |
@@ -235,7 +251,7 @@ npm install
 npm run start
 ```
 
-The local preview uses simulated devices. Expand **Card YAML** to copy the configuration. Append `?compact` or `?icons` to the preview URL to try the two smaller layouts.
+The local preview uses simulated devices. Expand **Card YAML** to copy the configuration. Append `?compact` or `?icons` to the preview URL to try the two smaller layouts. Use `?relay` to try a separate header switch.
 
 - In **Device simulator**, choose a device and set **State** to **Unavailable** or **Unknown**. Set it back to **On** or **Off** to restore controls. Try `?compact&offline` or `?icons&unknown` to start with a warning.
 - Set **Next command** to **Fail** on an available device, then adjust its brightness or power. The simulator rejects that command once. Try `?compact&error` to start with the first lamp ready for this test.

@@ -93,6 +93,14 @@ export default css`
     font-size: 13px;
     font-weight: 500;
   }
+  .power-target { display: grid; gap: 6px; padding: 5px 0 10px; }
+  .power-target select {
+    width: 100%;
+    background: var(--soft);
+    text-overflow: ellipsis;
+    padding: 10px;
+  }
+  .power-target small { font-size: 12px; font-weight: 400; color: var(--muted); }
   .columns, .layouts { background: var(--soft); padding: 3px; border-radius: 10px; }
   .columns button { height: 26px; font-weight: 500; }
   .layouts {

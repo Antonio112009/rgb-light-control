@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lightEntries, lightsToShow, tileLayout } from '../src/lights.mjs';
+import { headerPowerTarget, lightEntries, lightsToShow, tileLayout } from '../src/lights.mjs';
 
 const states = {
   'light.left': { entity_id: 'light.left', state: 'on', attributes: { friendly_name: 'Left lamp' } },
@@ -32,6 +32,43 @@ test('a single light keeps its HA state and friendly name', () => {
   const [light] = lightsToShow({ entity: 'light.left' }, states);
   assert.equal(light.state, states['light.left']);
   assert.equal(light.title, 'Left lamp');
+});
+
+test('header defaults to the listed devices and can follow a separate relay', () => {
+  const config = { entities: ['light.left', 'light.missing'] };
+  assert.equal(headerPowerTarget(config, states), null);
+  const relay = { ...config, header_power_entity: 'switch.rear_right' };
+  assert.deepEqual(headerPowerTarget(relay, states), {
+    id: 'switch.rear_right', name: 'Rear Right', on: false, disabled: false,
+  });
+  assert.deepEqual(lightsToShow(relay, states), lightsToShow(config, states));
+  assert.equal(headerPowerTarget({ ...relay, hide_header: true }, states), null);
+  assert.equal(headerPowerTarget({ ...relay, header_power: 'hidden' }, states), null);
+});
+
+test('an independent power target remains addressable with every lamp offline', () => {
+  const config = { entities: ['light.a', 'light.b'], header_power_entity: 'light.left' };
+  assert.deepEqual(headerPowerTarget(config, states), {
+    id: 'light.left', name: 'Left lamp', on: true, disabled: false,
+  });
+  assert.ok(lightsToShow(config, states).every(item => item.state.state === 'unavailable'));
+});
+
+test('unavailable, unknown or deleted power targets never fall back to all lights', () => {
+  const config = { entity: 'light.left', header_power_entity: 'switch.relay' };
+  for (const state of ['unknown', 'unavailable', undefined]) {
+    const devices = state ? { ...states, 'switch.relay': { state, attributes: {} } } : states;
+    assert.equal(headerPowerTarget(config, devices).disabled, true);
+  }
+});
+
+test('only supported power targets are accepted', () => {
+  for (const header_power_entity of ['light.a', 'switch.b', 'input_boolean.c', 'group.d']) {
+    assert.doesNotThrow(() => lightEntries({ entity: 'light.left', header_power_entity }));
+  }
+  for (const header_power_entity of ['sensor.a', 'lock.front', 'switch.', '', true, ['switch.a']]) {
+    assert.throws(() => lightEntries({ entity: 'light.left', header_power_entity }), /header_power_entity/);
+  }
 });
 
 test('an ordered list keeps per-light names and addresses each target once', () => {

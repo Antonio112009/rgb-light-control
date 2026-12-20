@@ -18,10 +18,11 @@ const fixtures = [
   ['light.strip', 'Подсветка', 'Light strip', 'on', 176, [335, 86], null, ['rgbww']],
   ['light.desk', 'Настольная лампа', 'Desk lamp', 'unavailable', 160, [0, 0], null, ['brightness']],
   ['switch.outlet', 'Розетка', 'Outlet', 'off'],
+  ['switch.studio_power', 'Питание студии', 'Studio power', 'on'],
 ];
 const corners = fixtures.slice(0, 4).map(([id]) => id);
 const params = new URLSearchParams(location.search);
-const demoLayout = params.has('icons') ? 'icons' : params.has('compact') ? 'compact' : 'standard';
+const demoLayout = params.has('icons') ? 'icons' : params.has('compact') || params.has('relay') ? 'compact' : 'standard';
 const failNext = new Set();
 let states, config, lastCall, simulatedId;
 let single = false;
@@ -65,6 +66,7 @@ function setDemo(one) {
     ...(!single && demoLayout !== 'standard' ? {
       tile_layout: demoLayout, columns: demoLayout === 'icons' ? 4 : 2, expanded: failNext.has(corners[0]), persist_features: true,
     } : {}),
+    ...(params.has('relay') ? { header_power_entity: 'switch.studio_power', header_power: 'switch' } : {}),
   };
   update();
 }
