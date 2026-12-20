@@ -4,7 +4,7 @@ import style from './style-editor';
 import defaultConfig from './defaults';
 import { icon } from './icons';
 import { label } from './labels';
-import { HEADER_POWER, TILE_LAYOUTS, TILE_POWER, headerPower, lightEntries, lightName, lightsToShow, tileLayout } from './lights.mjs';
+import { HEADER_POWER, TILE_LAYOUTS, TILE_POWER, headerPower, isPowerEntity, lightEntries, lightName, lightsToShow, tileLayout } from './lights.mjs';
 import { fireEvent } from './utils/fire-event';
 
 const controls = [
@@ -131,6 +131,25 @@ export default class LightEntityCardEditor extends LitElement {
     `;
   }
 
+  _powerTarget() {
+    const selected = this._config.header_power_entity || '';
+    const states = this.hass.states;
+    const ids = Object.keys(states).filter(isPowerEntity).sort();
+    if (selected && !states[selected]) ids.unshift(selected);
+    return html`
+      <label class="power-target field">
+        <span>${this._label('header_power_entity')}</span>
+        <select name="header_power_entity" @change=${e => this._change({ header_power_entity: e.target.value })}>
+          <option value="" .selected=${!selected}>${this._label('card_devices')}</option>
+          ${ids.map(id => html`
+            <option value=${id} .selected=${selected === id}>
+              ${states[id] ? lightName(id, states[id]) : this._label('unavailable')} · ${id}
+            </option>`)}
+        </select>
+        ${selected ? html`<small>${this._label('header_power_hint')}</small>` : nothing}
+      </label>`;
+  }
+
   _field(key, caption = key, numeric = false) {
     return html`
       <label class="field">
@@ -192,6 +211,7 @@ export default class LightEntityCardEditor extends LitElement {
         ${this._config.hide_header ? nothing : this._powerOption('header_power',
           this._label(single ? 'header_power' : 'group_power'), HEADER_POWER,
           headerPower(this._config, single), header_power => this._change({ header_power }))}
+        ${this._config.hide_header || this._config.header_power === 'hidden' ? nothing : this._powerTarget()}
         ${single ? nothing : this._powerOption('tile_power', this._label('tile_power'), TILE_POWER,
           this._config.tile_power ?? defaultConfig.tile_power, tile_power => this._change({ tile_power }))}
         ${this._checkbox('expanded', single)}
