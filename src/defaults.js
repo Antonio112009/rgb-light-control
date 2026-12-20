@@ -1,4 +1,6 @@
 export default {
+  columns: 2,
+  tile_power: 'hidden',
   shorten_cards: false,
   consolidate_entities: false,
   child_card: false,

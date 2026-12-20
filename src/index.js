@@ -1,4 +1,11 @@
-import { LitElement, html } from 'lit';
+import { LitElement, html, nothing } from 'lit';
+import { keyed } from 'lit/directives/keyed.js';
+import { repeat } from 'lit/directives/repeat.js';
+import { styleMap } from 'lit/directives/style-map.js';
+import { headerPower, lightEntries, lightsToShow, lightTone, tileLayout } from './lights.mjs';
+import { levels, lightBatches, temperatureLimits, temperaturePayload } from './group.mjs';
+import { isRussian, label } from './labels';
+import { icon } from './icons';
 import { ScopedRegistryHost } from '@lit-labs/scoped-registry-mixin';
 
 import style from './style';
@@ -9,22 +16,19 @@ import globalElementLoader from './globalElementLoader';
 
 // ── Constants ──────────────────────────────────────────────────────────────────
 
-const BRIGHTNESS_MIN = 1;
-const BRIGHTNESS_MAX = 255;
-const SLIDER_PERCENT_MAX = 254;
 const MIRED_KELVIN_FACTOR = 1000000;
 const DEFAULT_RGB = [255, 255, 255];
 const SERVICE_DEBOUNCE_MS = 250;
 
 const PRESET_COLORS = [
-  { name: 'Red', hs: [0, 100], color: '#ff0000' },
-  { name: 'Orange', hs: [30, 100], color: '#ff8000' },
-  { name: 'Yellow', hs: [60, 100], color: '#ffff00' },
-  { name: 'Green', hs: [120, 100], color: '#00ff00' },
-  { name: 'Cyan', hs: [180, 100], color: '#00ffff' },
-  { name: 'Blue', hs: [240, 100], color: '#0000ff' },
-  { name: 'Purple', hs: [270, 100], color: '#8000ff' },
-  { name: 'Pink', hs: [320, 100], color: '#ff00aa' },
+  { name: 'Red', hs: [0, 100], color: '#ff625f' },
+  { name: 'Orange', hs: [30, 100], color: '#ff9b48' },
+  { name: 'Yellow', hs: [60, 100], color: '#ffda54' },
+  { name: 'Green', hs: [120, 100], color: '#54d47c' },
+  { name: 'Cyan', hs: [180, 100], color: '#37d1da' },
+  { name: 'Blue', hs: [240, 100], color: '#5186ff' },
+  { name: 'Purple', hs: [270, 100], color: '#a173fa' },
+  { name: 'Pink', hs: [320, 100], color: '#f560ae' },
 ];
 
 const RGB_COLOR_MODES = ['hs', 'rgb', 'rgbw', 'rgbww', 'xy'];
@@ -40,8 +44,7 @@ const FEATURE_WHITE_VALUE = 128;
 
 const CMD_ON = 'turn_on';
 const CMD_OFF = 'turn_off';
-
-const ENTITY_CARD_SIZE = { light: 10, switch: 1 };
+const ALL = 'all';
 
 const editorName = 'rgb-light-controller-editor';
 customElements.define(editorName, LightEntityCardEditor);
@@ -53,13 +56,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     return buildElementDefinitions(
       [
         globalElementLoader('ha-card'),
-        globalElementLoader('ha-switch'),
         globalElementLoader('ha-icon'),
-        globalElementLoader('state-badge'),
-        globalElementLoader('ha-slider'),
-        globalElementLoader('ha-hs-color-picker'),
-        globalElementLoader('ha-select'),
-        globalElementLoader('mwc-list-item'),
       ],
       LightEntityCard,
     );
@@ -69,11 +66,10 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     return {
       hass: {},
       config: {},
-      _colorPickerValues: { state: true },
-      _colorMode: { state: true },
-      _rgbView: { state: true },
-      _colorPickerReady: { state: true },
-      _liveValues: { state: true },
+      _selected: { state: true },
+      _groupView: { state: true },
+      _drag: { state: true },
+      _commandError: { state: true },
     };
   }
 
@@ -81,157 +77,124 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     return style;
   }
 
-  // ── Lifecycle ──────────────────────────────────────────────────────────────
-
-  async firstUpdated() {
-    this._firstUpdate = true;
-
-    // ha-hs-color-picker is lazy-loaded by HA (only when a light's more-info
-    // dialog is opened). Force-load it by briefly opening a hidden dialog.
-    const needsColorPicker =
-      this.config.color_picker !== false && this._colorPickerProbeEntity() !== null;
-
-    if (needsColorPicker && !customElements.get('ha-hs-color-picker')) {
-      await this._forceLoadColorPicker();
-      this._colorPickerReady = true;
-      this.requestUpdate();
-    }
-  }
-
-  /**
-   * Returns a light entity id suitable for the more-info force-load trick:
-   * the configured entity itself, or the first light member of a group.
-   * Null when nothing on this card can need the colour wheel.
-   */
-  _colorPickerProbeEntity() {
-    const configured = this.config.entity;
-    if (configured.startsWith('light.')) return configured;
-    const members = this.hass?.states?.[configured]?.attributes?.entity_id;
-    if (Array.isArray(members)) {
-      return members.find(id => String(id).startsWith('light.')) || null;
-    }
-    return null;
-  }
-
-  updated() {
-    // Disable the built-in value tooltip on all ha-slider elements.
-    // We track processed sliders in a WeakSet so we only touch each slider
-    // once instead of querying and assigning on every reactive update.
-    if (!this._processedSliders) this._processedSliders = new WeakSet();
-    this.shadowRoot?.querySelectorAll('ha-slider').forEach(slider => {
-      if (this._processedSliders.has(slider)) return;
-      slider.labeled = false;
-      slider.pin = false;
-      // Only mark the slider done once its inner md-slider exists — it renders
-      // asynchronously, and marking too early would leave the tooltip enabled.
-      const inner = slider.shadowRoot?.querySelector('md-slider');
-      if (inner) {
-        inner.labeled = false;
-        this._processedSliders.add(slider);
-      }
-    });
-  }
-
-  disconnectedCallback() {
-    // Clear pending debounced service calls so we don't leak timers or fire
-    // services after the card has been removed from the DOM.
-    if (this._debounceTimers) {
-      Object.values(this._debounceTimers).forEach(t => clearTimeout(t));
-      this._debounceTimers = {};
-    }
-    this._pendingPayloads = {};
-    super.disconnectedCallback();
-  }
-
-  async _forceLoadColorPicker() {
-    const ha = document.querySelector('home-assistant');
-    if (!ha) return;
-
-    // Hide the dialog to prevent a visible flash
-    const hideStyle = document.createElement('style');
-    hideStyle.textContent = 'ha-more-info-dialog { display: none !important; }';
-    ha.shadowRoot.appendChild(hideStyle);
-
-    // Open the more-info dialog to trigger HA's lazy loading. Use a light
-    // entity (group more-info dialogs don't load the colour picker).
-    ha.dispatchEvent(new CustomEvent('hass-more-info', {
-      detail: { entityId: this._colorPickerProbeEntity() || this.config.entity },
-      bubbles: true, composed: true,
-    }));
-
-    // Wait longer — some HA installations take a while to load the dialog tree
-    try {
-      await Promise.race([
-        customElements.whenDefined('ha-hs-color-picker'),
-        new Promise(resolve => setTimeout(resolve, 10000)),
-      ]);
-    } finally {
-      // Close the hidden dialog
-      ha.dispatchEvent(new CustomEvent('hass-more-info', {
-        detail: { entityId: '' },
-        bubbles: true, composed: true,
-      }));
-      hideStyle.remove();
-    }
-
-    // If still not defined after 10s, keep the dialog open a bit longer with retry
-    if (!customElements.get('ha-hs-color-picker')) {
-      // Last resort: wait indefinitely in background for whenever HA loads it
-      customElements.whenDefined('ha-hs-color-picker').then(() => {
-        this._colorPickerReady = true;
-        this.requestUpdate();
-      });
-    }
+  constructor() {
+    super();
+    this._preferences = new Map();
+    this._pending = new Map();
+    this._requests = new Map();
   }
 
   setConfig(config) {
-    if (!config.entity) throw Error('entity required.');
+    const entries = lightEntries(config);
+    if (!entries.length) throw Error('Provide entity or a non-empty entities list.');
+    if (config.columns != null && ![1, 2, 3, 4].includes(config.columns)) {
+      throw Error('columns must be a number from 1 to 4.');
+    }
 
-    const prevEntity = this.config && this.config.entity;
-    this.config = { ...defaultConfig, ...config };
-
-    // Only reset transient state when the entity actually changes (or on the
-    // very first call). Otherwise, repeated dashboard edits would wipe the
-    // detected colour mode, RGB/wheel toggle, and saved fall-backs.
-    // Mode and saved colours are keyed per entity_id so group members don't
-    // share (and clobber) each other's state.
-    const entityChanged = prevEntity !== this.config.entity;
-    if (entityChanged || this._colorMode === undefined) this._colorMode = {};
-    if (this._rgbView === undefined) this._rgbView = 'dots';
-    if (this._liveValues === undefined) this._liveValues = {};
-    if (entityChanged || !this._savedRgb) this._savedRgb = {};
-    if (entityChanged || !this._savedWhite) this._savedWhite = {};
+    const next = { ...defaultConfig, ...config };
+    this._appearance = tileLayout(next);
+    if (next.entity !== this.config?.entity || next.expanded !== this.config?.expanded
+      || next.consolidate_entities !== this.config?.consolidate_entities) {
+      this._selected = undefined;
+    }
+    this.config = next;
   }
 
   static async getConfigElement() {
     return document.createElement(editorName);
   }
 
-  // ── Card sizing ────────────────────────────────────────────────────────────
-
-  getCardSize() {
-    if (!this.config || !this.hass || !this.hass.states[this.config.entity]) return 1;
-
-    const entity = this.hass.states[this.config.entity];
-    let size = 0;
-
-    if (Array.isArray(entity.attributes.entity_id)) {
-      entity.attributes.entity_id.forEach(id => {
-        size += this._entityCardSize(id);
-      });
-    } else {
-      // Non-group entities have no attributes.entity_id — size the entity itself
-      size += this._entityCardSize(entity.entity_id);
-    }
-
-    if (this.config.group) size *= 0.8;
-    return Math.max(1, Math.floor(size));
+  static getStubConfig(hass) {
+    const entity = Object.keys(hass.states).find(id => id.startsWith('light.'))
+      || Object.keys(hass.states).find(id => id.startsWith('switch.'));
+    return { entity };
   }
 
-  _entityCardSize(entityId) {
-    if (!entityId) return 0;
-    const domain = entityId.split('.')[0];
-    return ENTITY_CARD_SIZE[domain] || 0;
+  willUpdate() {
+    if (!this.config || !this.hass) return;
+    this._lights = lightsToShow(this.config, this.hass.states);
+    const ids = new Set(this._lights.map(({ state }) => state.entity_id));
+    if (this._drag && this._drag.id !== ALL
+      && (!ids.has(this._drag.id) || this._isUnavailable(this.hass.states[this._drag.id]))) {
+      this._drag = null;
+    }
+    for (const id of this._preferences.keys()) {
+      if (!ids.has(id)) this._preferences.delete(id);
+    }
+    for (const id of this._pending.keys()) {
+      if (!ids.has(id) || this._isUnavailable(this.hass.states[id])) this._cancelPending(id);
+    }
+    for (const id of this._requests.keys()) {
+      if (!ids.has(id) || this._isUnavailable(this.hass.states[id])) this._requests.delete(id);
+    }
+    if (this._commandError && !this._commandError.ids.some(id => ids.has(id) && !this._isUnavailable(this.hass.states[id]))) {
+      this.clearError();
+    }
+    for (const light of this._lights) {
+      const { state } = light;
+      const id = state.entity_id;
+      const mode = state.attributes.color_mode;
+      const prefs = this._preferences.get(id) || { view: 'colors' };
+      // A reported mode change from HA supersedes the last local choice.
+      if (mode && mode !== prefs.reportedMode) prefs.mode = this._detectColorMode(state);
+      prefs.reportedMode = mode;
+      this._preferences.set(id, prefs);
+      // Render pending values without modifying Home Assistant's state objects.
+      // A second adjustment (e.g. saturation after a preset) uses the new hue.
+      const pending = this._pending.get(id);
+      if (pending) {
+        const attributes = { ...state.attributes };
+        for (const { payload } of pending.values()) Object.assign(attributes, payload);
+        const color = pending.get('color')?.payload;
+        if (color?.hs_color) attributes.color_mode = 'hs';
+        if (color?.color_temp_kelvin || color?.color_temp) attributes.color_mode = 'color_temp';
+        light.state = { ...state, attributes };
+      }
+    }
+
+    this._lamps = this._lights.map(({ state }) => state).filter(state => state.entity_id.startsWith('light.'));
+    if (this._selected === ALL) {
+      if (this._lamps.length < 2) this._select(null);
+    } else if (this._selected && !ids.has(this._selected)) {
+      this._selected = undefined;
+    }
+    if (this._selected === undefined) {
+      const open = this.config.expanded ?? this._lights.length === 1;
+      this._selected = open ? this._lights[0].state.entity_id : null;
+    }
+  }
+
+  disconnectedCallback() {
+    for (const id of this._pending.keys()) this._cancelPending(id);
+    this._requests.clear();
+    super.disconnectedCallback();
+  }
+
+  _cancelPending(id, channel) {
+    const pending = this._pending.get(id);
+    if (!pending) return;
+    for (const [key, command] of pending) {
+      if (channel && channel !== key) continue;
+      command.ids.delete(id);
+      if (!command.ids.size) clearTimeout(command.timer);
+      pending.delete(key);
+    }
+    if (!pending.size) this._pending.delete(id);
+  }
+
+  getCardSize() {
+    if (!this.config || !this.hass) return 1;
+    const lights = lightsToShow(this.config, this.hass.states);
+    const count = lights.length;
+    if (count === 1 && (this._isUnavailable(lights[0].state) || !this._canAdjust(lights[0].state))) return 1;
+    const rows = count > 1 ? Math.ceil(count / this.config.columns) : 0;
+    const open = (count === 1 && this.config.hide_header)
+      || (this._selected === undefined ? this.config.expanded ?? count === 1 : this._selected);
+    return 1 + rows * (this._appearance.layout === 'standard' ? 2 : 1) + (open ? 4 : 0);
+  }
+
+  _label(key) {
+    return label(this.hass, key);
   }
 
   // ── Helpers ────────────────────────────────────────────────────────────────
@@ -249,13 +212,9 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     return stateObj.state === 'unavailable' || stateObj.state === 'unknown';
   }
 
-  /** Returns supported_color_modes array, cached per stateObj reference */
+  /** Returns the supported color modes for this device. */
   _colorModes(stateObj) {
     return stateObj.attributes.supported_color_modes || [];
-  }
-
-  _supportsRgb(stateObj) {
-    return this._colorModes(stateObj).some(m => RGB_COLOR_MODES.includes(m));
   }
 
   _supportsWhite(stateObj) {
@@ -288,8 +247,8 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
    * Checks whether a feature should be displayed.
    * @return {boolean} true if the feature should be shown
    */
-  shouldShowFeature(featureName, stateObj) {
-    if (this.config.force_features) return true;
+  shouldShowFeature(featureName, stateObj, group = false) {
+    if (this.config.force_features && !group) return true;
 
     // WLED custom attributes
     if (featureName === 'speed' && 'speed' in stateObj.attributes) return true;
@@ -297,7 +256,7 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
 
     // In effect/scene mode brightness/colour/temp values are not meaningful;
     // keep the effect picker visible but hide the level/colour controls.
-    if (this._inEffectMode(stateObj)
+    if (!group && this._inEffectMode(stateObj)
       && ['brightness', 'colorTemp', 'color', 'whiteValue', 'warmWhiteValue'].includes(featureName)) {
       return false;
     }
@@ -337,323 +296,575 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     }
 
     if (!supported) return false;
-    if (!this.config.persist_features && !this.isEntityOn(stateObj)) return false;
+    if (!group && !this.config.persist_features && !this.isEntityOn(stateObj)) return false;
     return true;
   }
 
-  // ── Render ─────────────────────────────────────────────────────────────────
+  // ── Overview and selected light ────────────────────────────────────────────
 
   render() {
-    const entity = this.hass.states[this.config.entity];
-    if (!entity) {
-      return html`<ha-card> Invalid entity: ${this.config.entity} </ha-card>`;
-    }
-
-    const stateObjects = this._getEntitiesToShow(entity);
-    const shown = this.config.consolidate_entities ? [entity] : stateObjects;
-
-    const templates = shown.map(s => this._createEntityTemplate(s));
-
-    const cardClass = [
-      'light-entity-card',
-      this.config.shorten_cards ? 'group' : '',
-      this.config.child_card ? 'light-entity-child-card' : '',
-    ].filter(Boolean).join(' ');
+    if (!this.hass || !this.config) return nothing;
+    const lights = this._lights;
+    const single = lights.length === 1;
+    const selected = single && this.config.hide_header
+      ? lights[0]
+      : lights.find(({ state }) => state.entity_id === this._selected);
 
     return html`
-      <ha-card class="${cardClass}">
-        ${templates}
+      <ha-card class="controller ${this._appearance.layout} ${this.config.child_card ? 'nested' : ''}">
+        ${!single ? this._groupHeader(lights) : nothing}
+        ${single
+          ? this.config.hide_header && !this._isUnavailable(lights[0].state) ? nothing : this._tile(lights[0], true)
+          : html`<div class="tiles" style="--columns: ${Math.min(this.config.columns, lights.length)}">
+              ${repeat(lights, item => item.state.entity_id, item => this._tile(item, false))}
+            </div>`}
+        ${this._commandError ? this._errorMessage() : nothing}
+        ${this._selected === ALL ? this._groupPanel() : nothing}
+        ${selected ? keyed(selected.state.entity_id, this._details(selected, single)) : nothing}
       </ha-card>
     `;
   }
 
-  _getEntitiesToShow(entity) {
-    if (entity.attributes.entity_id && Array.isArray(entity.attributes.entity_id)) {
-      return entity.attributes.entity_id
-        .map(id => this.hass.states[id])
-        .filter(Boolean);
-    }
-    return [entity];
+  clearError() {
+    this._commandError = null;
   }
 
-  _createEntityTemplate(stateObj) {
-    if (!stateObj || !stateObj.attributes) return html``;
-
-    // Entity is offline/unknown — render header (with status) only; hide all
-    // interactive controls so users can't fire services at a missing device.
-    if (this._isUnavailable(stateObj)) {
-      return html`${this._createHeader(stateObj)}`;
-    }
-
-    const sliderClass = this.config.full_width_sliders ? 'ha-slider-full-width' : '';
-    const supportsRgb = this._supportsRgb(stateObj);
-    const supportsWhite = this._supportsWhite(stateObj);
-    const showModeToggle = supportsRgb && supportsWhite;
-
-    // Auto-detect color mode on first render (per entity)
-    const entityId = stateObj.entity_id;
-    if (this._colorMode[entityId] === undefined) {
-      this._colorMode = {
-        ...this._colorMode,
-        [entityId]: showModeToggle
-          ? this._detectColorMode(stateObj)
-          : (supportsRgb ? 'rgb' : 'white'),
-      };
-    }
-
-    const mode = this._colorMode[entityId];
-    const isRgb = !showModeToggle || mode === 'rgb';
-    const isWhite = showModeToggle && mode === 'white';
-    const isFixed = this._isFixedWhite();
-
+  _errorMessage() {
+    const { ids, message } = this._commandError;
+    const names = this._lights.filter(({ state }) => ids.includes(state.entity_id)).map(({ title }) => title);
     return html`
-      ${this._createHeader(stateObj)}
-      ${showModeToggle ? this._createModeToggle(stateObj) : ''}
-      <div class="light-entity-card-sliders ${sliderClass}">
-        ${this._createSlider(stateObj, 'brightness', this.config.brightness_icon, BRIGHTNESS_MIN, BRIGHTNESS_MAX, 'brightness')}
-        ${this._createSlider(stateObj, 'speed', this.config.speed_icon, 1, 255)}
-        ${this._createSlider(stateObj, 'intensity', this.config.intensity_icon, 1, 255)}
-        ${isWhite && !isFixed ? this._createColorTemperature(stateObj) : ''}
-        ${isWhite ? this._createWhiteSlider(stateObj, 'white') : ''}
-        ${isWhite && !isFixed ? this._createWhiteSlider(stateObj, 'warmWhite') : ''}
-        ${isRgb ? this._createSaturationSlider(stateObj) : ''}
-      </div>
-      ${isRgb ? this._createRgbViewSwitch() : ''}
-      ${isRgb && this._rgbView === 'dots' ? this._createColorDots(stateObj) : ''}
-      ${isRgb && this._rgbView === 'wheel' ? this._createColorPicker(stateObj) : ''}
-      ${this._createEffectList(stateObj)}
-    `;
-  }
-
-  // ── Header ─────────────────────────────────────────────────────────────────
-
-  _prettifyEntityId(entityId) {
-    // light.light_front_left -> "Light Front Left"
-    const localPart = entityId.split('.').slice(1).join('.') || entityId;
-    return localPart
-      .split('_')
-      .filter(Boolean)
-      .map(word => word.charAt(0).toUpperCase() + word.slice(1))
-      .join(' ');
-  }
-
-  _createHeader(stateObj) {
-    if (this.config.hide_header) return html``;
-    const title =
-      this.config.header ||
-      stateObj.attributes.friendly_name ||
-      this._prettifyEntityId(stateObj.entity_id);
-    const unavailable = this._isUnavailable(stateObj);
-    const statusLabel = unavailable
-      ? (this.hass?.localize?.(`state.default.${stateObj.state}`) || stateObj.state)
-      : '';
-
-    return html`
-      <div class="light-entity-card__header">
-        <div class="light-entity-card__header-main">
-          ${this.config.show_header_icon
-            ? html`<div class="icon-container"><state-badge .stateObj=${stateObj}></state-badge></div>`
-            : ''}
-          <div class="light-entity-card__title">${title}</div>
+      <div class="command-error" role="alert">
+        ${icon('alert')}
+        <div>
+          <strong>${this._label('commandFailed')} · ${names.join(', ')}</strong>
+          ${message ? html`<div>${message}</div>` : nothing}
         </div>
-        ${unavailable
-          ? html`<div class="light-entity-card__status" title="${statusLabel}">${statusLabel}</div>`
-          : html`
-            <div class="light-entity-card-toggle">
-              <ha-switch
-                .checked=${this.isEntityOn(stateObj)}
-                @change=${e => this._setToggle(e, stateObj)}
-                aria-label="Toggle ${title}"
-              ></ha-switch>
-            </div>
-          `}
+        <button class="dismiss" aria-label=${this._label('dismiss')} @click=${this.clearError}>${icon('close')}</button>
       </div>
     `;
   }
 
-  // ── Mode Toggle ────────────────────────────────────────────────────────────
+  _groupHeader(lights) {
+    const active = this._selected === ALL;
+    const groupButton = this._lamps.length >= 2 ? html`
+      <button class="group-select" aria-expanded=${active} aria-controls=${active ? 'controls' : nothing}
+        @click=${() => this._select(active ? null : ALL)}>
+        ${icon('settings')}${this._label('allLights')}
+      </button>` : nothing;
+    if (this.config.hide_header) return groupButton;
+    const on = lights.filter(({ state }) => this.isEntityOn(state)).length;
+    const title = this.config.header || this.hass.states[this.config.entity]?.attributes.friendly_name
+      || this._label('lights');
+    const count = isRussian(this.hass)
+      ? `Включено ${on} из ${lights.length}`
+      : `${on} of ${lights.length} on`;
 
-  _createModeToggle(stateObj) {
-    const mode = this._colorMode[stateObj.entity_id];
     return html`
-      <div class="light-entity-card__mode-toggle">
-        <button
-          class="light-entity-card__mode-btn ${mode === 'rgb' ? 'light-entity-card__mode-btn--active' : ''}"
-          @click=${() => this._switchColorMode('rgb', stateObj)}
-        >RGB</button>
-        <button
-          class="light-entity-card__mode-btn ${mode === 'white' ? 'light-entity-card__mode-btn--active' : ''}"
-          @click=${() => this._switchColorMode('white', stateObj)}
-        >White</button>
+      <header class="group-header">
+        <div class="group-title">
+          <h2>${title}</h2>
+          <span class="status">${count}</span>
+        </div>
+        ${groupButton}
+        ${this._powerControl(headerPower(this.config, false), {
+          on: on > 0,
+          disabled: lights.every(({ state }) => this._isUnavailable(state)),
+          toggle: () => this._toggleAll(lights, !on),
+        })}
+      </header>
+    `;
+  }
+
+  _toggleAll(lights, turnOn) {
+    const byDomain = new Map();
+    for (const { state } of lights) {
+      this._cancelPending(state.entity_id);
+      if (!this._isUnavailable(state) && this.isEntityOn(state) !== turnOn) {
+        const domain = state.entity_id.split('.')[0];
+        if (!byDomain.has(domain)) byDomain.set(domain, []);
+        byDomain.get(domain).push(state.entity_id);
+      }
+    }
+    for (const ids of byDomain.values()) this._queueCommand(ids, {}, turnOn ? CMD_ON : CMD_OFF);
+  }
+
+  _statusParts(state) {
+    if (!this.isEntityOn(state)) {
+      return [this.hass.formatEntityState?.(state) || this._label(state.state)];
+    }
+    const attrs = state.attributes;
+    if (this._inEffectMode(state)) return [attrs.effect];
+    const parts = [];
+    if (attrs.brightness != null) {
+      const brightness = this._dragValue(state, 'brightness', attrs.brightness);
+      parts.push(`${Math.round(brightness * 100 / 255)}%`);
+    }
+    const kelvin = attrs.color_temp_kelvin || (attrs.color_temp && Math.round(MIRED_KELVIN_FACTOR / attrs.color_temp));
+    if (kelvin && (!attrs.color_mode || attrs.color_mode === 'color_temp')) {
+      parts.push(`${this._dragValue(state, 'color_temp', kelvin)} K`);
+    } else if (RGB_COLOR_MODES.includes(attrs.color_mode)) {
+      parts.push('RGB');
+    }
+    return parts.length ? parts : [this.hass.formatEntityState?.(state) || this._label('on')];
+  }
+
+  _tone(state) {
+    const attrs = state.attributes;
+    const [hue, saturation] = this._dragValue(state, 'wheel', attrs.hs_color || []);
+    return lightTone({
+      ...attrs,
+      hs_color: hue == null ? null : [hue, this._dragValue(state, 'saturation', saturation)],
+      color_temp_kelvin: this._dragValue(state, 'color_temp', attrs.color_temp_kelvin),
+    });
+  }
+
+  _powerControl(style, { on, disabled, toggle, name }) {
+    if (style === 'hidden') return nothing;
+    const action = name ? this._label(on ? 'turnOff' : 'turnOn') : this._label(on ? 'allOff' : 'allOn');
+    const label = name ? `${action} · ${name}` : action;
+    const isSwitch = style === 'switch';
+    return html`
+      <button class="power ${name ? 'individual' : 'all'} ${isSwitch ? 'toggle' : style}"
+        role=${isSwitch ? 'switch' : nothing} aria-checked=${isSwitch ? on : nothing}
+        aria-label=${isSwitch ? name || this._label('group_power') : label}
+        title=${label} ?disabled=${disabled} @click=${toggle}>
+        ${isSwitch ? html`<span class="track"></span>` : icon('power')}
+        ${style === 'label' ? html`<span>${action}</span>` : nothing}
+      </button>
+    `;
+  }
+
+  _lampPower(style, state, name) {
+    return this._powerControl(style, {
+      name, on: this.isEntityOn(state), disabled: this._isUnavailable(state),
+      toggle: () => this._setToggle(state),
+    });
+  }
+
+  _tile({ state, title, power }, single) {
+    const id = state.entity_id;
+    const name = single ? this.config.header || title : title;
+    const offline = this._isUnavailable(state);
+    const showNames = this._appearance.showNames || (single && offline);
+    const showStatus = this._appearance.layout !== 'icons' || (single && offline);
+    const status = this._statusParts(state);
+    const description = [name, ...status].join(' · ');
+    const on = this.isEntityOn(state);
+    const canOpen = !single || (!offline && (power === 'hidden' || this._canAdjust(state)));
+    const active = this._selected === id;
+    const symbol = offline ? state.state === 'unknown' ? 'unknown' : 'offline'
+      : id.startsWith('switch.') ? 'switch' : 'bulb';
+    const customIcon = !offline && this.config.show_header_icon && state.attributes.icon;
+    const info = html`
+      ${!single || offline || !showNames || !showStatus || this.config.show_header_icon ? html`
+        <span class="symbol" aria-hidden="true">
+          ${customIcon ? html`<ha-icon icon=${customIcon}></ha-icon>` : icon(symbol)}
+        </span>` : nothing}
+      ${showNames || showStatus ? html`
+        <span class="caption">
+          ${showNames ? html`<span class="name">${name}</span>` : nothing}
+          ${showStatus ? html`
+            <span class="status">${status[0]}${status[1] ? html`<span> · ${status[1]}</span>` : nothing}</span>
+          ` : nothing}
+        </span>` : nothing}
+    `;
+
+    return html`
+      <div class="tile ${single ? 'single' : ''} ${on ? 'on' : offline ? 'offline' : ''} ${active && canOpen ? 'active' : ''}"
+        style=${styleMap({ '--tone': this._tone(state) })}>
+        ${!canOpen
+          ? html`<div class="summary" role="img" aria-label=${description} title=${description}>${info}</div>`
+          : html`<button class="summary" aria-label=${description} title=${description}
+              aria-expanded=${active} aria-controls=${active ? 'controls' : nothing}
+              @click=${() => this._select(active ? null : id)}>
+              ${info}${single ? icon(active ? 'up' : 'down') : nothing}
+            </button>`}
+        ${single && this.config.hide_header ? nothing : this._lampPower(power, state, name)}
       </div>
     `;
   }
 
-  _switchColorMode(mode, stateObj) {
-    const entityId = stateObj.entity_id;
-    const prevMode = this._colorMode[entityId];
-    if (prevMode === mode) return;
-    this._colorMode = { ...this._colorMode, [entityId]: mode };
+  _select(id) {
+    this._drag = null;
+    this._selected = id;
+  }
 
-    if (!this.isEntityOn(stateObj)) return;
+  _canAdjust(state) {
+    if (state.entity_id.startsWith('switch.')) return false;
+    if (!this.isEntityOn(state) && !this.config.persist_features && !this.config.force_features) return false;
+    if (this.config.effects_list && (this.config.effects_list !== true || state.attributes.effect_list?.length)) return true;
+    return [
+      ['brightness', 'brightness'], ['speed', 'speed'], ['intensity', 'intensity'],
+      ['color_temp', 'colorTemp'], ['white_value', 'whiteValue'], ['warm_white_value', 'warmWhiteValue'],
+    ].some(([option, feature]) => this.config[option] && this.shouldShowFeature(feature, state))
+      || this.shouldShowFeature('color', state);
+  }
+
+  _details({ state, title, power }, single) {
+    const offline = this._isUnavailable(state);
+    if (offline && single) return nothing;
+    const canAdjust = !offline && this._canAdjust(state);
+    const panelPower = !offline && (!single || (power === 'hidden' && !this.config.hide_header));
+    if (!offline && !panelPower && !canAdjust) return nothing;
+    const showTitle = !single || (!this.config.hide_header && !this._appearance.showNames);
+    const showStatus = offline || this._appearance.layout === 'icons' || (single && panelPower);
+    const name = single ? this.config.header || title : title;
+    const [hue] = this._dragValue(state, 'wheel', state.attributes.hs_color || [0]);
+    return html`
+      <section id="controls" class="${single ? 'inline' : 'panel'}"
+        style=${styleMap({ '--tone': this._tone(state), '--saturated': `hsl(${hue} 100% 62%)` })}>
+        ${panelPower || showTitle ? html`
+          <div class="panel-heading">
+            <div class="panel-info">
+              ${showTitle ? html`<h3>${name}</h3>` : nothing}
+              ${showStatus ? html`<span class="status">${this._statusParts(state).join(' · ')}${offline ? ` · ${state.entity_id}` : ''}</span>` : nothing}
+            </div>
+            ${panelPower ? this._lampPower('label', state, name) : nothing}
+            ${single ? nothing : html`
+              <button class="close" aria-label=${this._label('close')}
+                @click=${() => this._closePanel()}>${icon('up')}</button>`}
+          </div>` : nothing}
+        ${canAdjust ? this._controls(state) : nothing}
+      </section>
+    `;
+  }
+
+  _closePanel() {
+    this.renderRoot.querySelector('.active button.summary, .group-select[aria-expanded=true]')?.focus({ preventScroll: true });
+    this._select(null);
+  }
+
+  // Group tabs only choose which controls to show. A concrete adjustment
+  // targets the lamps that support that setting, including lamps that are off.
+  _groupPanel() {
+    const lamps = this._lamps.filter(state => !this._isUnavailable(state));
+    const supporting = feature => lamps.filter(state => this.shouldShowFeature(feature, state, true));
+    const colors = supporting('color');
+    const ranges = new Map();
+    if (this.config.color_temp && !this._isFixedWhite()) {
+      for (const lamp of supporting('colorTemp')) {
+        const range = this._getColorTempRange(lamp);
+        if (range) ranges.set(lamp, range);
+      }
+    }
+    const white = this.config.white_value ? supporting('whiteValue') : [];
+    const warm = this.config.warm_white_value && !this._isFixedWhite() ? supporting('warmWhiteValue') : [];
+    const fixed = lamps.filter(lamp => this._colorModes(lamp).includes('white')
+      || (this._isFixedWhite() && this.shouldShowFeature('colorTemp', lamp, true)));
+    const tabs = [];
+    if (ranges.size || white.length || warm.length || fixed.length) tabs.push('white');
+    if (colors.length) {
+      tabs.push('colors');
+      if (this.config.color_picker) tabs.push('wheel');
+    }
+    const view = tabs.includes(this._groupView) ? this._groupView : tabs[0];
+    const currentColors = colors.filter(lamp => this.isEntityOn(lamp));
+    const hs = currentColors[0]?.attributes.hs_color;
+    const uniform = hs && currentColors.every(({ attributes }) =>
+      !WHITE_COLOR_MODES.includes(attributes.color_mode)
+      && attributes.hs_color?.[0] === hs[0] && attributes.hs_color?.[1] === hs[1]);
+    // This local model supplies a cursor and a drag identity, never an HA target.
+    const group = { entity_id: ALL, attributes: { hs_color: uniform ? hs : null } };
+    const [hue] = this._dragValue(group, 'wheel', group.attributes.hs_color || []);
+    const tone = view === 'white' ? '#ffbf63' : hue != null ? this._tone(group) : 'var(--focus)';
+    const simpleRange = key => this.config[key] ? this._groupRange(group, key, supporting(key),
+      this.config[`${key}_icon`], state => state.attributes[key], (_, value) => ({ [key]: value })) : nothing;
+    const whiteRange = (targets, index) => this._groupRange(group,
+      index === 3 ? 'white_value' : 'warm_white_value', targets,
+      index === 3 ? this.config.white_icon : this.config.warm_white_icon,
+      state => this._getWhiteValue(state, index), (state, value) => this._whitePayload(state, index, value));
+    const effects = this._groupEffects(supporting('effectList'));
+    const brightness = simpleRange('brightness');
+    const speed = simpleRange('speed');
+    const intensity = simpleRange('intensity');
+    const adjustable = tabs.length || [brightness, speed, intensity, effects].some(item => item !== nothing);
+
+    return html`
+      <section id="controls" class="panel collective"
+        style=${styleMap({ '--tone': tone, '--saturated': hue == null ? 'var(--focus)' : `hsl(${hue} 100% 62%)` })}>
+        <div class="panel-heading">
+          <h3>${this._label('allLights')} ${this._targetCount(lamps)}</h3>
+          <button class="close" aria-label=${this._label('close')} @click=${this._closePanel}>${icon('up')}</button>
+        </div>
+        ${!adjustable ? html`<span class="status">${this._label(lamps.length ? 'noControls' : 'unavailable')}</span>`
+          : lamps.some(lamp => !this.isEntityOn(lamp))
+            ? html`<span class="status notice">${this._label('willTurnOn')}</span>` : nothing}
+        ${brightness}
+        ${this._modeButtons(tabs, view, tab => { this._groupView = tab; })}
+        ${view === 'white' ? html`
+          ${ranges.size ? this._groupRange(group, 'color_temp', [...ranges.keys()], this.config.temperature_icon,
+            lamp => ranges.get(lamp).kelvin, (lamp, value) => temperaturePayload(value, ranges.get(lamp)),
+            temperatureLimits([...ranges.values()])) : nothing}
+          ${fixed.length ? html`
+            <button class="fixed-white" @click=${() => this._applyToLights(fixed, lamp => {
+              if (this._colorModes(lamp).includes('white')) return { white: lamp.attributes.brightness || 255 };
+              const range = this._getColorTempRange(lamp);
+              return range ? temperaturePayload(4000, range) : { color_temp_kelvin: 4000 };
+            })}>${icon('sun')}${this._label('setWhite')}${this._targetCount(fixed)}</button>` : nothing}
+          ${whiteRange(white, 3)}
+          ${whiteRange(warm, 4)}
+        ` : colors.length ? html`
+          ${this._palette(group, view, hs_color => this._applyToLights(colors, () => ({ hs_color })))}
+          ${this._groupRange(group, 'saturation', colors, 'palette',
+            lamp => this._dragValue(group, 'wheel', lamp.attributes.hs_color)?.[1],
+            (lamp, value) => ({ hs_color: [lamp.attributes.hs_color?.[0] ?? 0, value] }), [0, 100])}
+        ` : nothing}
+        ${effects}
+        ${speed}
+        ${intensity}
+      </section>`;
+  }
+
+  _targetCount(targets) {
+    if (targets.length === this._lamps.length) return nothing;
+    const ids = new Set(targets.map(state => state.entity_id));
+    const names = this._lights.filter(({ state }) => ids.has(state.entity_id)).map(({ title }) => title);
+    return html`<small class="targets" title=${names.join(', ')}>${targets.length}/${this._lamps.length}</small>`;
+  }
+
+  _groupRange(group, key, targets, iconName, read, payload, limits = [key === 'brightness' ? 1 : 0, 255]) {
+    if (!targets.length) return nothing;
+    const [min, max] = limits;
+    const on = targets.filter(lamp => this.isEntityOn(lamp));
+    const spread = levels((on.length ? on : targets).map(read), Math.round((min + max) / 2));
+    const value = Math.max(min, Math.min(max, spread.value));
+    return this._range(group, key, iconName, min, max, value,
+      e => this._applyToLights(targets, lamp => payload(lamp, e.target.valueAsNumber)), { ...spread, targets });
+  }
+
+  _groupEffects(targets) {
+    if (!this.config.effects_list || !targets.length) return nothing;
+    const options = new Map();
+    for (const lamp of targets) {
+      for (const effect of this._effectsFor(lamp)) {
+        const supported = lamp.attributes.effect_list;
+        if (supported?.length && !supported.includes(effect)) continue;
+        if (!options.has(effect)) options.set(effect, []);
+        options.get(effect).push(lamp);
+      }
+    }
+    if (!options.size) return nothing;
+    const current = targets[0].attributes.effect;
+    const selected = targets.every(lamp => lamp.attributes.effect === current) ? current : null;
+    return html`
+      <label class="effects">
+        ${this._label('effects_list')}
+        <select @change=${e => {
+          const effect = e.target.value;
+          this._applyToLights(options.get(effect), () => ({ effect }));
+        }}>
+          ${options.has(selected) ? nothing : html`<option value="" selected disabled>—</option>`}
+          ${[...options].map(([effect, lamps]) => html`
+            <option value=${effect} .selected=${selected === effect}>
+              ${effect}${lamps.length < this._lamps.length ? ` (${lamps.length}/${this._lamps.length})` : ''}
+            </option>`)}
+        </select>
+      </label>`;
+  }
+
+  _controls(state) {
+    const prefs = this._preferences.get(state.entity_id);
+    const rgb = this.shouldShowFeature('color', state);
+    const white = this._supportsWhite(state) || this.shouldShowFeature('colorTemp', state)
+      || this.shouldShowFeature('whiteValue', state);
+    const pending = this._pending.get(state.entity_id)?.get('color')?.payload;
+    const preferred = pending?.hs_color ? 'rgb'
+      : pending?.color_temp_kelvin || pending?.color_temp || pending?.white ? 'white' : prefs.mode;
+    const mode = !rgb || (white && preferred === 'white') ? 'white' : 'rgb';
+    const view = mode === 'white' ? 'white' : this.config.color_picker ? prefs.view : 'colors';
+    const tabs = [];
+    if (white) tabs.push('white');
+    if (rgb) {
+      tabs.push('colors');
+      if (this.config.color_picker) tabs.push('wheel');
+    }
+
+    return html`
+      ${this._createSlider(state, 'brightness')}
+      ${this._modeButtons(tabs, view, tab => this._switchView(tab, mode, state))}
+      ${view === 'white' ? html`
+        ${!this._isFixedWhite() ? this._createColorTemperature(state) : nothing}
+        ${this._createWhiteSlider(state, 'white_value')}
+        ${!this._isFixedWhite() ? this._createWhiteSlider(state, 'warm_white_value') : nothing}
+      ` : html`
+        ${this._palette(state, view, hs => this._callService({ hs_color: hs }, state))}
+        ${this._createSaturationSlider(state)}
+      `}
+      ${this._createEffectList(state)}
+      ${this._createSlider(state, 'speed')}
+      ${this._createSlider(state, 'intensity')}
+    `;
+  }
+
+  _modeButtons(tabs, view, select) {
+    if (tabs.length < 2) return nothing;
+    return html`
+      <div class="modes">
+        ${tabs.map(tab => html`
+          <button aria-pressed=${view === tab} @click=${() => select(tab)}>
+            ${icon(tab === 'white' ? 'sun' : tab)}${this._label(tab)}
+          </button>`)}
+      </div>`;
+  }
+
+  _switchView(view, prevMode, stateObj) {
+    const prefs = this._preferences.get(stateObj.entity_id);
+    const mode = view === 'white' ? 'white' : 'rgb';
+    if (mode === 'rgb') prefs.view = view;
+    prefs.mode = mode;
+    this.requestUpdate();
+    if (prevMode === mode || !this.isEntityOn(stateObj)) return;
 
     // Save current state before switching
     if (prevMode === 'rgb') {
-      this._savedRgb = {
-        ...this._savedRgb,
-        [entityId]: stateObj.attributes.hs_color ? [...stateObj.attributes.hs_color] : null,
-      };
+      prefs.savedRgb = stateObj.attributes.hs_color ? [...stateObj.attributes.hs_color] : null;
     } else if (prevMode === 'white') {
-      this._savedWhite = {
-        ...this._savedWhite,
-        [entityId]: {
-          kelvin: stateObj.attributes.color_temp_kelvin || null,
-          mired: stateObj.attributes.color_temp || null,
-          white: this._getWhiteValue(stateObj, 3),
-        },
+      prefs.savedWhite = {
+        kelvin: stateObj.attributes.color_temp_kelvin || null,
+        mired: stateObj.attributes.color_temp || null,
+        white: this._getWhiteValue(stateObj, 3),
       };
     }
 
     if (mode === 'rgb') {
       // Restore saved RGB, or use a vivid default (not the HS derived from color_temp)
-      const hs = this._savedRgb[entityId] || [0, 100];
+      const hs = prefs.savedRgb || [0, 100];
       this._callService({ hs_color: hs }, stateObj);
       return;
     }
 
     // White mode — restore saved white, or pick a sensible default
-    const savedWhite = this._savedWhite[entityId];
-    if (this._isFixedWhite()) {
-      const whiteValue = (savedWhite && savedWhite.white) || 255;
+    const range = this._getColorTempRange(stateObj);
+    if (this._isFixedWhite() || !range) {
+      const whiteValue = (prefs.savedWhite && prefs.savedWhite.white) || 255;
       const modes = this._colorModes(stateObj);
       if (modes.includes('white')) {
         this._callService({ white: whiteValue }, stateObj);
       } else if (modes.includes('rgbw')) {
         this._callService({ rgbw_color: [255, 255, 255, whiteValue] }, stateObj);
+      } else if (modes.includes('rgbww')) {
+        this._callService({ rgbww_color: [0, 0, 0, whiteValue, whiteValue] }, stateObj);
       } else {
         this._callService({ color_temp_kelvin: 4000 }, stateObj);
       }
-    } else {
-      const range = this._getColorTempRange(stateObj);
-      if (range) {
-        // Prefer saved kelvin, fall back to current or midpoint
-        const kelvin = (savedWhite && savedWhite.kelvin)
-          || range.kelvin
-          || Math.round((range.minK + range.maxK) / 2);
-        const payload = range.usesKelvin
-          ? { color_temp_kelvin: kelvin }
-          : { color_temp: Math.round(MIRED_KELVIN_FACTOR / kelvin) };
-        this._callService(payload, stateObj);
-      }
+      return;
     }
+    const saved = prefs.savedWhite?.kelvin || (prefs.savedWhite?.mired && MIRED_KELVIN_FACTOR / prefs.savedWhite.mired);
+    const kelvin = Math.round(this._clampKelvin(saved || range.kelvin || (range.minK + range.maxK) / 2,
+      range.minK, range.maxK));
+    this._callService(temperaturePayload(kelvin, range), stateObj);
   }
 
-  // ── RGB View Switch ────────────────────────────────────────────────────────
-
-  _createRgbViewSwitch() {
-    const isDots = this._rgbView === 'dots';
-    return html`
-      <div class="light-entity-card__rgb-view-switch">
-        <span class="light-entity-card__rgb-view-label">Fixed colours</span>
-        <ha-switch
-          .checked=${isDots}
-          @change=${() => { this._rgbView = isDots ? 'wheel' : 'dots'; }}
-          aria-label="Toggle fixed colours"
-        ></ha-switch>
-      </div>
-    `;
-  }
-
-  // ── Color Dots ─────────────────────────────────────────────────────────────
-
-  _createColorDots(stateObj) {
-    const currentHs = stateObj.attributes.hs_color || [0, 0];
+  _palette(state, view, pick) {
+    if (view === 'wheel') return this._createColorPicker(state, pick);
+    const currentHs = state.attributes.hs_color || [0, 0];
     const colors = this.config.preset_colors || PRESET_COLORS;
 
     return html`
-      <div class="light-entity-card__color-dots">
+      <div class="swatches">
         ${colors.map(c => {
-          // Circular hue distance so red (0/360) wraps correctly.
           const dh = Math.abs(currentHs[0] - c.hs[0]) % 360;
-          const hueDist = dh > 180 ? 360 - dh : dh;
-          const isSelected = hueDist < 15 && currentHs[1] > 50;
+          const selected = Math.min(dh, 360 - dh) < 15 && currentHs[1] > 50;
           return html`
-            <button
-              class="light-entity-card__color-dot ${isSelected ? 'light-entity-card__color-dot--selected' : ''}"
-              style="background: ${c.color};"
-              title="${c.name}"
-              @click=${() => this._callService({ hs_color: c.hs }, stateObj)}
-            ></button>
+            <button style=${styleMap({ '--swatch': c.color })} aria-pressed=${selected}
+              title=${this._label(c.name)} aria-label=${this._label(c.name)}
+              @click=${() => pick(c.hs)}>
+              <span>${selected ? icon('check') : nothing}</span>
+            </button>
           `;
         })}
       </div>
     `;
   }
 
-  // ── Shared Slider ──────────────────────────────────────────────────────────
-
-  /**
-   * Creates a generic slider row (icon + slider + optional percent).
-   * Handles config toggle, feature detection, and value change.
-   * @param {Object} stateObj  - HA entity state
-   * @param {string} attr      - attribute name (brightness, speed, intensity)
-   * @param {string} icon      - MDI icon name
-   * @param {number} min       - slider min
-   * @param {number} max       - slider max
-   * @param {string} [percentType] - optional type key for showPercent overrides
-   */
-  _createSlider(stateObj, attr, icon, min, max, percentType) {
-    if (this.config[attr] === false) return html``;
-    if (!this.shouldShowFeature(attr, stateObj)) return html``;
-
-    const stateValue = stateObj.attributes[attr] ?? 0;
-    const liveKey = `${stateObj.entity_id}_${attr}`;
-    const value = this._liveValues?.[liveKey] ?? stateValue;
-    const title = attr.charAt(0).toUpperCase() + attr.slice(1);
-
+  // A local HS wheel keeps opening a light independent of HA's lazy more-info dialog.
+  _createColorPicker(state, pick) {
+    const [hue, saturation] = this._dragValue(state, 'wheel', state.attributes.hs_color || [0, 0]);
+    const angle = (hue - 90) * Math.PI / 180;
+    const x = 50 + Math.cos(angle) * saturation / 2;
+    const y = 50 + Math.sin(angle) * saturation / 2;
     return html`
-      <div class="control light-entity-card-center">
-        <div class="icon-container" title="${title}">
-          <ha-icon icon="hass:${icon}"></ha-icon>
-        </div>
-        <ha-slider
-          .value="${stateValue}"
-          @input="${e => { this._liveValues = { ...this._liveValues, [liveKey]: parseInt(e.target.value, 10) }; }}"
-          @change="${e => { this._liveValues = { ...this._liveValues, [liveKey]: undefined }; this._setAttrValue(e, stateObj, attr); }}"
-          min="${min}"
-          max="${max}"
-          aria-label="${title}"
-        ></ha-slider>
-        ${this._showPercent(value, 0, SLIDER_PERCENT_MAX, percentType)}
+      <div class="wheel" tabindex="0" role="slider" aria-label=${this._label('hue')}
+        aria-valuemin="0" aria-valuemax="359" aria-valuenow=${Math.round(hue) % 360}
+        @pointerdown=${e => {
+          if (e.button !== 0 || !e.isPrimary) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          this._wheelMove(e, state);
+        }}
+        @pointermove=${e => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) this._wheelMove(e, state);
+        }}
+        @pointerup=${e => {
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+          this._wheelMove(e, state);
+          pick(this._drag.value);
+          this._drag = null;
+        }}
+        @pointercancel=${() => { this._drag = null; }}
+        @keydown=${e => {
+          const steps = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 };
+          if (!steps[e.key]) return;
+          e.preventDefault();
+          const next = (hue + 360 + steps[e.key] * (e.shiftKey ? 10 : 1)) % 360;
+          pick([next, saturation]);
+        }}>
+        <span style="left: ${x}%; top: ${y}%"></span>
       </div>
     `;
   }
 
-  // ── Saturation Slider ──────────────────────────────────────────────────────
+  _wheelMove(event, state) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = (event.clientX - rect.left) / rect.width - 0.5;
+    const y = (event.clientY - rect.top) / rect.height - 0.5;
+    const hue = Math.round(Math.atan2(y, x) * 180 / Math.PI + 450) % 360;
+    const sat = Math.min(100, Math.round(200 * Math.hypot(x, y)));
+    this._drag = { id: state.entity_id, key: 'wheel', value: [hue, sat] };
+  }
 
-  _createSaturationSlider(stateObj) {
-    if (!this.shouldShowFeature('color', stateObj)) return html``;
-    const hs = stateObj.attributes.hs_color || [0, 0];
-    const stateSaturation = Math.round(hs[1]);
-    const liveKey = `${stateObj.entity_id}_saturation`;
-    const saturation = this._liveValues?.[liveKey] ?? stateSaturation;
+  _dragValue(state, key, fallback) {
+    return this._drag?.id === state.entity_id && this._drag.key === key ? this._drag.value : fallback;
+  }
 
+  _range(state, key, iconName, min, max, initial, change, group) {
+    const value = this._dragValue(state, key, initial);
+    const fill = max > min ? (value - min) * 100 / (max - min) : 0;
+    const showPercent = key === 'brightness'
+      ? this.config.show_brightness_percent ?? this.config.show_slider_percent
+      : this.config.show_slider_percent;
+    const format = number => key === 'color_temp' ? number : Math.round(number * 100 / max);
+    const unit = key === 'color_temp' ? ' K' : '%';
+    const mixed = group && format(group.min) !== format(group.max);
+    const display = group && this._drag?.key !== key;
+    const text = display && group.min === null ? '—'
+      : display && mixed ? `${format(group.min)}–${format(group.max)}${unit}` : `${format(value)}${unit}`;
+    const title = this._label(key);
     return html`
-      <div class="control light-entity-card-center">
-        <div class="icon-container" title="Saturation">
-          <ha-icon icon="hass:palette"></ha-icon>
-        </div>
-        <ha-slider
-          .value="${stateSaturation}"
-          @input="${e => { this._liveValues = { ...this._liveValues, [liveKey]: parseInt(e.target.value, 10) }; }}"
-          @change="${e => { this._liveValues = { ...this._liveValues, [liveKey]: undefined }; this._setSaturation(e, stateObj); }}"
-          min="0"
-          max="100"
-          aria-label="Saturation"
-        ></ha-slider>
-        ${this._showPercent(saturation, 0, 100)}
-      </div>
+      <label class="range ${this.config.full_width_sliders ? 'wide' : ''} ${key}">
+        <span class="range-title" title=${title}>
+          <ha-icon icon="hass:${iconName}"></ha-icon><span>${title}</span>
+          ${group ? this._targetCount(group.targets) : nothing}
+        </span>
+        <input type="range" min=${min} max=${max} .value=${String(value)}
+          aria-label=${title} aria-valuetext=${text} style="--fill: ${fill}%"
+          @input=${e => { this._drag = { id: state.entity_id, key, value: e.target.valueAsNumber }; }}
+          @change=${e => { change(e); this._drag = null; }}>
+        ${showPercent || mixed || key === 'color_temp' ? html`<span class="value">${text}</span>` : nothing}
+      </label>
     `;
+  }
+
+  _createSlider(state, key) {
+    if (!this.config[key] || !this.shouldShowFeature(key, state)) return nothing;
+    const value = state.attributes[key] ?? 0;
+    return this._range(state, key, this.config[`${key}_icon`], key === 'brightness' ? 1 : 0, 255,
+      value, e => this._setAttrValue(e, state, key));
+  }
+
+  _createSaturationSlider(state) {
+    const hs = this._dragValue(state, 'wheel', state.attributes.hs_color || [0, 0]);
+    return this._range(state, 'saturation', 'palette', 0, 100, Math.round(hs[1]),
+      e => this._setSaturation(e, state));
   }
 
   _setSaturation(event, stateObj) {
@@ -662,25 +873,6 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     const hs = stateObj.attributes.hs_color || [0, 0];
     if (Math.round(hs[1]) === newSat) return;
     this._callService({ hs_color: [hs[0], newSat] }, stateObj);
-  }
-
-  // ── Percent Label ──────────────────────────────────────────────────────────
-
-  _showPercent(value, min, max, sliderType) {
-    if (sliderType === 'color_temp') {
-      const kelvin = Math.round(value || 0);
-      return html`<div class="percent-slider">${kelvin}K</div>`;
-    }
-
-    // Check per-slider visibility overrides
-    if (sliderType === 'brightness' && this.config.show_brightness_percent !== undefined) {
-      if (!this.config.show_brightness_percent) return html``;
-    } else if (!this.config.show_slider_percent) {
-      return html``;
-    }
-
-    const percent = max !== min ? Math.round(((value - min) * 100) / (max - min)) : 0;
-    return html`<div class="percent-slider">${isNaN(percent) ? 0 : percent}%</div>`;
   }
 
   // ── Color Temperature ──────────────────────────────────────────────────────
@@ -746,33 +938,12 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     const range = this._getColorTempRange(stateObj);
     if (!range) return html``;
 
-    const { usesKelvin, kelvin, minK, maxK } = range;
-    const sliderMin = minK;
-    const sliderMax = maxK;
-    const stateSliderValue = kelvin ?? Math.round((minK + maxK) / 2);
-    const sliderClass = 'light-entity-card-color_temp light-entity-card-color_temp--kelvin';
-    const changeHandler = e => this._setColorTemp(e, stateObj, usesKelvin, true);
-
-    const liveKey = `${stateObj.entity_id}_color_temp`;
-    const sliderValue = this._liveValues?.[liveKey] ?? stateSliderValue;
-
-    return html`
-      <div class="control light-entity-card-center">
-        <div class="icon-container" title="Color Temperature">
-          <ha-icon icon="hass:${this.config.temperature_icon}"></ha-icon>
-        </div>
-        <ha-slider
-          class="${sliderClass}"
-          min="${sliderMin}"
-          max="${sliderMax}"
-          .value=${stateSliderValue}
-          @input="${e => { this._liveValues = { ...this._liveValues, [liveKey]: parseInt(e.target.value, 10) }; }}"
-          @change="${e => { this._liveValues = { ...this._liveValues, [liveKey]: undefined }; changeHandler(e); }}"
-          aria-label="Color temperature"
-        ></ha-slider>
-        ${this._showPercent(sliderValue, sliderMin, sliderMax, 'color_temp')}
-      </div>
-    `;
+    const { kelvin, minK, maxK } = range;
+    return this._range(stateObj, 'color_temp', this.config.temperature_icon, minK, maxK,
+      kelvin ?? Math.round((minK + maxK) / 2), e => {
+        const next = e.target.valueAsNumber;
+        this._callService(temperaturePayload(next, range), stateObj);
+      });
   }
 
   // ── White Value ────────────────────────────────────────────────────────────
@@ -786,113 +957,42 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     return 0;
   }
 
-  /**
-   * Creates a white channel slider (white or warm white).
-   * @param {Object} stateObj
-   * @param {'white'|'warmWhite'} channel
-   */
-  _createWhiteSlider(stateObj, channel) {
-    const isWarm = channel === 'warmWhite';
-    const configKey = isWarm ? 'warm_white_value' : 'white_value';
-    const featureName = isWarm ? 'warmWhiteValue' : 'whiteValue';
-    const icon = isWarm ? this.config.warm_white_icon : this.config.white_icon;
-    const title = isWarm ? 'Warm White' : 'White';
-    const index = isWarm ? 4 : 3;
-
-    if (this.config[configKey] === false) return html``;
-    if (!this.shouldShowFeature(featureName, stateObj)) return html``;
-
-    const stateValue = this._getWhiteValue(stateObj, index);
-    const liveKey = `${stateObj.entity_id}_${channel}`;
-    const value = this._liveValues?.[liveKey] ?? stateValue;
-
-    return html`
-      <div class="control light-entity-card-center">
-        <div class="icon-container" title="${title}">
-          <ha-icon icon="hass:${icon}"></ha-icon>
-        </div>
-        <ha-slider
-          max="255"
-          .value="${stateValue}"
-          @input="${e => { this._liveValues = { ...this._liveValues, [liveKey]: parseInt(e.target.value, 10) }; }}"
-          @change="${e => { this._liveValues = { ...this._liveValues, [liveKey]: undefined }; this._setWhiteValue(e, stateObj, index); }}"
-          aria-label="${title} value"
-        ></ha-slider>
-        ${this._showPercent(value, 0, SLIDER_PERCENT_MAX)}
-      </div>
-    `;
+  _createWhiteSlider(state, key) {
+    const warm = key === 'warm_white_value';
+    if (!this.config[key] || !this.shouldShowFeature(warm ? 'warmWhiteValue' : 'whiteValue', state)) return nothing;
+    const index = warm ? 4 : 3;
+    return this._range(state, key, warm ? this.config.warm_white_icon : this.config.white_icon,
+      0, 255, this._getWhiteValue(state, index),
+      e => this._callService(this._whitePayload(state, index, e.target.valueAsNumber), state));
   }
 
   // ── Effect List ────────────────────────────────────────────────────────────
 
+  _effectsFor(state) {
+    const source = this.config.effects_list;
+    if (Array.isArray(source)) return source;
+    if (typeof source === 'string' && this.hass.states[source]) {
+      return this.hass.states[source].attributes.options || [];
+    }
+    return state.attributes.effect_list || [];
+  }
+
   _createEffectList(stateObj) {
-    if (this.config.effects_list === false) return html``;
-    if (!this.config.persist_features && !this.isEntityOn(stateObj)) return html``;
-
-    let effectList = stateObj.attributes.effect_list || [];
-
-    if (this.config.effects_list && Array.isArray(this.config.effects_list)) {
-      effectList = this.config.effects_list;
-    } else if (this.config.effects_list && this.hass.states[this.config.effects_list]) {
-      const inputSelect = this.hass.states[this.config.effects_list];
-      effectList = (inputSelect.attributes && inputSelect.attributes.options) || [];
-    } else if (!this.shouldShowFeature('effectList', stateObj)) {
-      return html``;
-    }
-
-    const caption = this.hass.localize('ui.card.light.effect') || 'Effect';
-
+    if (!this.config.effects_list || (!this.config.persist_features && !this.isEntityOn(stateObj))) return nothing;
+    const effectList = this._effectsFor(stateObj);
+    if (!effectList.length) return nothing;
     return html`
-      <div class="control light-entity-card-center light-entity-card-effectlist">
-        <ha-select
-          @closed="${e => e.stopPropagation()}"
-          @selected=${e => this._setEffect(e, stateObj)}
-          label="${caption}"
-        >
+      <label class="effects">
+        ${this._label('effects_list')}
+        <select @change=${e => this._setEffect(e, stateObj)}>
+          ${!effectList.includes(stateObj.attributes.effect)
+            ? html`<option value="" selected disabled>${stateObj.attributes.effect || '—'}</option>` : nothing}
           ${effectList.map(effect => html`
-            <mwc-list-item value="${effect}" ?selected=${effect === stateObj.attributes.effect}>
-              ${effect}
-            </mwc-list-item>
+            <option value=${effect} .selected=${effect === stateObj.attributes.effect}>${effect}</option>
           `)}
-        </ha-select>
-      </div>
+        </select>
+      </label>
     `;
-  }
-
-  // ── Color Picker ───────────────────────────────────────────────────────────
-
-  _createColorPicker(stateObj) {
-    if (this.config.color_picker === false) return html``;
-    if (!this.shouldShowFeature('color', stateObj)) return html``;
-
-    const haHs = stateObj.attributes.hs_color || [0, 0];
-    const pickerValue =
-      (this._colorPickerValues && this._colorPickerValues[stateObj.entity_id])
-      || [haHs[0], haHs[1] / 100];
-
-    return html`
-      <div class="light-entity-card__color-picker">
-        <ha-hs-color-picker
-          .value=${pickerValue}
-          @cursor-moved=${e => {
-            this._colorPickerValues = {
-              ...this._colorPickerValues,
-              [stateObj.entity_id]: e.detail.value,
-            };
-          }}
-          @value-changed=${e => this._onColorPickerChanged(e.detail.value, stateObj)}
-        ></ha-hs-color-picker>
-      </div>
-    `;
-  }
-
-  _onColorPickerChanged(value, stateObj) {
-    if (this._colorPickerValues) {
-      const { [stateObj.entity_id]: _, ...rest } = this._colorPickerValues;
-      this._colorPickerValues = rest;
-    }
-    if (!value) return;
-    this._callService({ hs_color: [value[0], value[1] * 100] }, stateObj);
   }
 
   // ── Service Calls ──────────────────────────────────────────────────────────
@@ -903,43 +1003,13 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     this._callService({ [attrName]: newValue }, stateObj);
   }
 
-  _setColorTemp(event, stateObj, usesKelvin, sliderInKelvin, minMired, maxMired) {
-    const raw = parseInt(event.target.value, 10);
-    if (isNaN(raw)) return;
-
-    if (sliderInKelvin) {
-      if (usesKelvin) {
-        if (raw === parseInt(stateObj.attributes.color_temp_kelvin, 10)) return;
-        this._callService({ color_temp_kelvin: raw }, stateObj);
-      } else {
-        const mired = Math.round(MIRED_KELVIN_FACTOR / raw);
-        if (mired === parseInt(stateObj.attributes.color_temp, 10)) return;
-        this._callService({ color_temp: mired }, stateObj);
-      }
-    } else {
-      if (!Number.isFinite(minMired) || !Number.isFinite(maxMired) || maxMired <= minMired) return;
-      const mired = Math.round(minMired + (raw / 100) * (maxMired - minMired));
-      if (usesKelvin) {
-        const kelvin = Math.round(MIRED_KELVIN_FACTOR / mired);
-        if (kelvin === parseInt(stateObj.attributes.color_temp_kelvin, 10)) return;
-        this._callService({ color_temp_kelvin: kelvin }, stateObj);
-      } else {
-        if (mired === parseInt(stateObj.attributes.color_temp, 10)) return;
-        this._callService({ color_temp: mired }, stateObj);
-      }
-    }
-  }
-
-  _setWhiteValue(event, stateObj, index) {
-    const newValue = parseInt(event.target.value, 10);
-    if (isNaN(newValue)) return;
-
+  _whitePayload(stateObj, index, newValue) {
     const colorModes = this._colorModes(stateObj);
     const { rgbw_color, rgbww_color, rgb_color } = stateObj.attributes;
 
     if (colorModes.includes('rgbw') && index === 3) {
       const rgb = rgbw_color ? rgbw_color.slice(0, 3) : (rgb_color || DEFAULT_RGB);
-      this._callService({ rgbw_color: [rgb[0], rgb[1], rgb[2], newValue] }, stateObj);
+      return { rgbw_color: [rgb[0], rgb[1], rgb[2], newValue] };
     } else if (colorModes.includes('rgbww')) {
       let base;
       if (rgbww_color) base = rgbww_color;
@@ -950,68 +1020,77 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
       }
       const color = [...base];
       color[index] = newValue;
-      this._callService({ rgbww_color: color }, stateObj);
+      return { rgbww_color: color };
     } else {
-      this._callService({ white_value: newValue }, stateObj);
+      return { white_value: newValue };
     }
   }
 
-  _setToggle(event, stateObj) {
+  _setToggle(stateObj) {
     const newState = this.isEntityOn(stateObj) ? CMD_OFF : CMD_ON;
     this._callService({}, stateObj, newState);
   }
 
   _setEffect(event, stateObj) {
-    const effect = event.target.value;
-    // ha-select fires `selected` while initialising the pre-selected item;
-    // skipping the no-op change prevents a spurious service call on render.
-    if (!effect || effect === stateObj.attributes.effect) return;
-    this._callService({ effect }, stateObj);
+    if (!event.target.value) return;
+    this._callService({ effect: event.target.value }, stateObj);
   }
 
   /**
    * Debounced service call to prevent overwhelming lights during rapid slider changes.
-   * Pending payloads are merged per entity so a brightness change followed by a
-   * colour-temp change within the debounce window sends both, not just the last.
    */
   _callService(payload, stateObj, state) {
-    if (!this._firstUpdate) return;
     // Hard-block service calls to unavailable entities — HA would log an error
     // and the optimistic UI would desync from the real device state.
     if (this._isUnavailable(stateObj)) return;
 
-    // Clear any pending debounce for the same entity
-    const entityId = stateObj.entity_id;
-    if (this._debounceTimers && this._debounceTimers[entityId]) {
-      clearTimeout(this._debounceTimers[entityId]);
-    }
+    this._queueCommand([stateObj.entity_id], payload, state);
+  }
 
-    // Toggle and effect commands execute immediately (no debounce) and
-    // supersede any pending slider payload for the entity.
+  _applyToLights(lamps, getPayload) {
+    for (const { ids, payload } of lightBatches(lamps, getPayload)) {
+      this._queueCommand(ids, payload);
+    }
+  }
+
+  _queueCommand(ids, payload, state) {
+    // Power and effect commands supersede all pending adjustments to these devices.
     if (state || payload.effect) {
-      if (this._pendingPayloads) delete this._pendingPayloads[entityId];
-      this._executeService(payload, stateObj, state);
+      ids.forEach(id => this._cancelPending(id));
+      this._executeService(payload, ids, state);
+      this.requestUpdate();
       return;
     }
 
-    // Debounce slider value changes, merging with any pending payload
-    if (!this._debounceTimers) this._debounceTimers = {};
-    if (!this._pendingPayloads) this._pendingPayloads = {};
-    this._pendingPayloads[entityId] = { ...this._pendingPayloads[entityId], ...payload };
+    // Moving a brightness slider must not discard a preceding color adjustment.
+    // Different color representations, however, supersede each other.
+    const channel = ['brightness', 'speed', 'intensity'].find(key => key in payload) || 'color';
+    // Each lamp can leave a pending batch independently. An individual override
+    // must not cancel the group adjustment for the other lamps.
+    const command = { payload, ids: new Set(ids) };
+    for (const id of ids) {
+      this._cancelPending(id, channel);
+      const pending = this._pending.get(id) || new Map();
+      pending.set(channel, command);
+      this._pending.set(id, pending);
+    }
     const delay = Number.isFinite(this.config.service_debounce_ms)
       && this.config.service_debounce_ms >= 0
       ? this.config.service_debounce_ms
       : SERVICE_DEBOUNCE_MS;
-    this._debounceTimers[entityId] = setTimeout(() => {
-      const merged = this._pendingPayloads[entityId];
-      delete this._pendingPayloads[entityId];
-      delete this._debounceTimers[entityId];
-      this._executeService(merged, stateObj, state);
+    command.timer = setTimeout(() => {
+      const targets = [...command.ids];
+      targets.forEach(id => this._cancelPending(id, channel));
+      this._executeService(payload, targets, state);
+      this.requestUpdate();
     }, delay);
+    this.requestUpdate();
   }
 
-  _executeService(payload, stateObj, state) {
-    let entityType = stateObj.entity_id.split('.')[0];
+  async _executeService(payload, ids, state) {
+    const targets = ids.filter(id => !this._isUnavailable(this.hass.states[id]));
+    if (!targets.length) return;
+    let entityType = targets[0].split('.')[0];
     if (entityType === 'group') entityType = 'homeassistant';
 
     const transition = parseFloat(this.config.transition) || 0;
@@ -1019,10 +1098,23 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
       payload = { ...payload, transition };
     }
 
-    this.hass.callService(entityType, state || CMD_ON, {
-      entity_id: stateObj.entity_id,
-      ...payload,
-    });
+    // A slow response must not overwrite a newer result for the same lamp.
+    const request = Symbol();
+    targets.forEach(id => this._requests.set(id, request));
+    const current = id => this._requests.get(id) === request;
+    try {
+      await this.hass.callService(entityType, state || CMD_ON, {
+        entity_id: targets.length === 1 ? targets[0] : targets,
+        ...payload,
+      });
+      if (this._commandError?.ids.some(current)) this.clearError();
+    } catch (error) {
+      const failed = targets.filter(current);
+      const message = typeof error === 'string' ? error : error?.message;
+      if (failed.length) this._commandError = { ids: failed, message };
+    } finally {
+      targets.filter(current).forEach(id => this._requests.delete(id));
+    }
   }
 }
 

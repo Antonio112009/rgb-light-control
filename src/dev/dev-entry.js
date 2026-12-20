@@ -5,3 +5,4 @@ import '@webcomponents/scoped-custom-element-registry';
 import './mock-elements';
 // 3. The card itself
 import '../index';
+import './preview';

@@ -1,191 +1,220 @@
-import { LitElement, html } from 'lit';
-import { ScopedRegistryHost } from '@lit-labs/scoped-registry-mixin';
+import { LitElement, html, nothing } from 'lit';
+import { repeat } from 'lit/directives/repeat.js';
 import style from './style-editor';
 import defaultConfig from './defaults';
-import buildElementDefinitions from './buildElementDefinitions';
-import globalElementLoader from './globalElementLoader';
+import { icon } from './icons';
+import { label } from './labels';
+import { HEADER_POWER, TILE_LAYOUTS, TILE_POWER, headerPower, lightEntries, lightName, lightsToShow, tileLayout } from './lights.mjs';
 import { fireEvent } from './utils/fire-event';
 
-// Checkbox options grouped into rows for the editor UI
-const CHECKBOX_ROWS = [
-  [{ label: 'Shorten Cards', key: 'shorten_cards' }],
-  [{ label: 'Persist Features', key: 'persist_features' }, { label: 'Show Brightness', key: 'brightness' }],
-  [{ label: 'Show Color Temp', key: 'color_temp' }],
-  [{ label: 'Show White Channel', key: 'white_value' }],
-  [{ label: 'Show Warm White', key: 'warm_white_value' }],
-  [{ label: 'Show Speed', key: 'speed' }, { label: 'Show Intensity', key: 'intensity' }],
-  [{ label: 'Show Color Picker', key: 'color_picker' }, { label: 'Show Effects List', key: 'effects_list' }],
-  [{ label: 'Full Width Sliders', key: 'full_width_sliders' }, { label: 'Show Slider Percent', key: 'show_slider_percent' }],
-  [{ label: 'Show Brightness %', key: 'show_brightness_percent' }],
-  [{ label: 'Hide Header', key: 'hide_header' }, { label: 'Show Header Icon', key: 'show_header_icon' }, { label: 'Child Card', key: 'child_card' }],
-  [{ label: 'Force Features', key: 'force_features' }],
-  [{ label: 'Consolidate Entities', key: 'consolidate_entities' }],
-  [{ label: 'Fixed White', key: 'fixed_white' }],
+const controls = [
+  'brightness', 'color_temp', 'white_value', 'warm_white_value', 'color_picker',
+  'effects_list', 'speed', 'intensity', 'persist_features', 'fixed_white',
 ];
 
-// Icon text fields for the editor
-const ICON_FIELDS = [
-  { name: 'brightness_icon', label: 'Brightness Icon' },
-  { name: 'white_icon', label: 'White Icon' },
-  { name: 'warm_white_icon', label: 'Warm White Icon' },
-  { name: 'temperature_icon', label: 'Temperature Icon' },
-];
+const icons = {
+  brightness_icon: 'brightness', temperature_icon: 'color_temp', white_icon: 'white_value',
+  warm_white_icon: 'warm_white_value', speed_icon: 'speed', intensity_icon: 'intensity',
+};
 
-const COLOR_TEMP_FIELDS = [
-  { name: 'min_color_temp_kelvin', label: 'Minimum K' },
-  { name: 'max_color_temp_kelvin', label: 'Maximum K' },
-];
-
-export default class LightEntityCardEditor extends ScopedRegistryHost(LitElement) {
-  static get elementDefinitions() {
-    return buildElementDefinitions([
-      globalElementLoader('ha-checkbox'),
-      globalElementLoader('ha-formfield'),
-      globalElementLoader('ha-form-string'),
-      globalElementLoader('ha-select'),
-      globalElementLoader('mwc-list-item'),
-    ], LightEntityCardEditor);
-  }
-
+export default class LightEntityCardEditor extends LitElement {
   static get styles() {
     return style;
   }
 
   static get properties() {
-    return { hass: {}, _config: {} };
+    return { hass: {}, _config: { state: true } };
   }
 
   setConfig(config) {
-    this._config = { ...defaultConfig, ...config };
+    this._config = config;
   }
 
-  firstUpdated() {
-    this._firstRendered = true;
+  _label(key) {
+    return label(this.hass, key);
   }
 
-  get entityOptions() {
-    return Object.keys(this.hass.states)
-      .filter(eid => ['switch', 'light', 'group'].includes(eid.split('.')[0]))
-      .sort();
-  }
-
-  render() {
-    if (!this.hass || !this._config) return html``;
-
-    let { header } = this._config;
-    if (!header && this._config.entity) {
-      const name = this._config.entity.split('.')[1] || '';
-      if (name) header = name.charAt(0).toUpperCase() + name.slice(1);
+  _change(patch) {
+    const config = { ...this._config, ...patch };
+    for (const key of Object.keys(patch)) {
+      if (config[key] === undefined || config[key] === '') delete config[key];
     }
+    this._config = config;
+    fireEvent(this, 'config-changed', { config });
+  }
 
-    const entityOptions = this.entityOptions.map(entity =>
-      html`<mwc-list-item value="${entity}" ?selected=${entity === this._config.entity}>${entity}</mwc-list-item>`,
-    );
+  _setEntries(entries) {
+    // Keep the original shorthand when possible, without touching unrelated YAML.
+    if (entries.length === 1 && !entries[0].name && !entries[0].tile_power) {
+      this._change({ entity: entries[0].entity, entities: undefined });
+    } else {
+      this._change({ entity: undefined, entities: entries.map(e => e.name || e.tile_power ? e : e.entity) });
+    }
+  }
+
+  _move(entries, from, to) {
+    const next = [...entries];
+    [next[from], next[to]] = [next[to], next[from]];
+    this._setEntries(next);
+  }
+
+  _entry(entries, item, i, available) {
+    const { entity, name } = item;
+    const state = this.hass.states[entity];
+    const title = lightName(entity, state);
+    const group = this._config.entity && Array.isArray(state?.attributes.entity_id);
+    const action = (key, disabled, fn) => html`
+      <button type="button" aria-label="${this._label(key)} · ${name || title}"
+        title=${this._label(key)} ?disabled=${disabled} @click=${fn}>
+        ${icon(key === 'remove' ? 'close' : key)}
+      </button>`;
 
     return html`
-      <div class="card-config">
-        <div class="overall-config">
-          <ha-form-string
-            .schema=${{ name: 'header', type: 'string' }}
-            label="Header"
-            .data="${header}"
-            .configValue="${'header'}"
-            @changed="${this._onConfigChanged}"
-          ></ha-form-string>
+      <div class="entry">
+        <span class="entry-icon">${icon(entity.startsWith('switch.') ? 'switch' : 'bulb')}</span>
+        <div class="identity">
+          <input type="text" aria-label="${this._label('name')} · ${entity}" placeholder=${title}
+            .value=${(group ? this._config.header : name) || ''} @change=${e => {
+              const next = e.target.value.trim();
+              if (group) {
+                this._change({ header: next });
+              } else {
+                this._setEntries(entries.map(entry => entry === item ? { ...entry, name: next } : entry));
+              }
+            }}>
+          <select aria-label="${this._label('device')} · ${entity}" title=${entity}
+            @change=${e => this._setEntries(entries.map(entry =>
+              entry === item ? { ...entry, entity: e.target.value } : entry))}>
+            <option value=${entity} selected>${entity}</option>
+            ${available.map(id => html`<option value=${id}>${id}</option>`)}
+          </select>
         </div>
-
-        <div class="entities">
-          <ha-select
-            label="Entity"
-            @selected="${this._onConfigChanged}"
-            @closed="${e => e.stopPropagation()}"
-            .configValue="${'entity'}"
-          >
-            ${entityOptions}
-          </ha-select>
-        </div>
-
-        <div class="entities">
-          ${this._renderIconFields(ICON_FIELDS.slice(0, 2))}
-        </div>
-        <div class="entities">
-          ${this._renderIconFields(ICON_FIELDS.slice(2))}
-          ${this._renderTextFields(COLOR_TEMP_FIELDS)}
-          <ha-form-string
-            .schema=${{ name: 'transition', type: 'string' }}
-            label="Transition (seconds)"
-            .data="${String(this._config.transition || '')}"
-            .configValue="${'transition'}"
-            @changed="${this._onConfigChanged}"
-          ></ha-form-string>
-        </div>
-
-        <div class="overall-config">
-          ${CHECKBOX_ROWS.map(row => html`
-            <div class="checkbox-options">
-              ${row.map(({ label, key }) => html`
-                <ha-formfield label="${label}">
-                  <ha-checkbox
-                    @change="${this._onCheckboxChanged}"
-                    .checked=${this._config[key]}
-                    .value="${key}"
-                  ></ha-checkbox>
-                </ha-formfield>
-              `)}
-            </div>
-          `)}
-        </div>
+        ${action('up', !i, () => this._move(entries, i, i - 1))}
+        ${action('down', i === entries.length - 1, () => this._move(entries, i, i + 1))}
+        ${action('remove', entries.length === 1, () => this._setEntries(entries.filter(entry => entry !== item)))}
       </div>
     `;
   }
 
-  _renderIconFields(fields) {
-    return this._renderTextFields(fields);
+  _checkbox(key, fallback) {
+    const checked = this._config[key] ?? fallback ?? defaultConfig[key];
+    return html`
+      <label class="option">
+        <span>${this._label(key)}</span>
+        <input type="checkbox" name=${key} .checked=${Boolean(checked)}
+          @change=${e => this._change({ [key]: e.target.checked })}>
+      </label>
+    `;
   }
 
-  _renderTextFields(fields) {
-    return fields.map(({ name, label }) => html`
-      <ha-form-string
-        .schema=${{ name, type: 'string' }}
-        label="${label}"
-        .data="${this._stringValue(name)}"
-        .configValue="${name}"
-        @changed="${this._onConfigChanged}"
-      ></ha-form-string>
-    `);
+  _powerOption(name, caption, options, value, change) {
+    return html`
+      <label class="option power-option">
+        <span>${caption}</span>
+        <select name=${name} @change=${e => change(e.target.value)}>
+          ${options.map(option => html`
+            <option value=${option} .selected=${option === value}>${this._label(`power_${option}`)}</option>`)}
+        </select>
+      </label>`;
   }
 
-  _stringValue(key) {
-    const value = this._config[key];
-    return value === null || value === undefined ? '' : String(value);
+  _tileOverrides(entries) {
+    return html`
+      <h3>${this._label('tile_overrides')}</h3>
+      ${entries.map(item => this._powerOption(`tile_power_${item.entity}`,
+        item.name || lightName(item.entity, this.hass.states[item.entity]),
+        ['default', ...TILE_POWER], item.tile_power ?? 'default', value => {
+          const next = { ...item, tile_power: value };
+          if (value === 'default') delete next.tile_power;
+          this._setEntries(entries.map(entry => entry === item ? next : entry));
+        }))}
+    `;
   }
 
-  _onConfigChanged(ev) {
-    if (!this._config || !this.hass || !this._firstRendered) return;
-    const { target: { configValue, value }, detail } = ev;
-    const rawValue = (detail && detail.value !== undefined && detail.value !== null)
-      ? detail.value
-      : value;
-    const newValue = this._normalizeConfigValue(configValue, rawValue);
-
-    this._config = { ...this._config, [configValue]: newValue };
-    fireEvent(this, 'config-changed', { config: this._config });
+  _field(key, caption = key, numeric = false) {
+    return html`
+      <label class="field">
+        <span>${this._label(caption)}</span>
+        <input type=${numeric ? 'number' : 'text'} name=${key} min="0" step="any"
+          .value=${String(this._config[key] ?? '')} placeholder=${defaultConfig[key] ?? ''}
+          @input=${e => this._change({ [key]: numeric && e.target.value ? e.target.valueAsNumber : e.target.value })}>
+      </label>
+    `;
   }
 
-  _normalizeConfigValue(configValue, value) {
-    if (configValue === 'min_color_temp_kelvin' || configValue === 'max_color_temp_kelvin') {
-      const trimmed = String(value ?? '').trim();
-      return trimmed === '' ? null : trimmed;
-    }
+  render() {
+    if (!this.hass || !this._config) return nothing;
+    const entries = lightEntries(this._config);
+    const available = Object.keys(this.hass.states)
+      .filter(id => /^(light|switch|group)\./.test(id) && !entries.some(e => e.entity === id)).sort();
+    const count = lightsToShow(this._config, this.hass.states).length;
+    const single = count === 1;
+    const { layout, showNames } = tileLayout(this._config);
+    const group = Array.isArray(this.hass.states[this._config.entity]?.attributes.entity_id);
 
-    return value;
-  }
-
-  _onCheckboxChanged(ev) {
-    if (!this._config || !this.hass || !this._firstRendered) return;
-    const { target: { value, checked } } = ev;
-
-    this._config = { ...this._config, [value]: checked };
-    fireEvent(this, 'config-changed', { config: this._config });
+    return html`
+      ${this._field('header')}
+      <section>
+        <h3>${this._label('lights')}</h3>
+        ${repeat(entries, e => e.entity, (entry, i) => this._entry(entries, entry, i, available))}
+        ${available.length ? html`
+          <label class="add">
+            ${icon('plus')}${this._label('add')}
+            <select aria-label=${this._label('add')} @change=${e => {
+              this._setEntries([...entries, { entity: e.target.value }]);
+              e.target.value = '';
+            }}>
+              <option value="" disabled selected>${this._label('add')}</option>
+              ${available.map(id => html`<option value=${id}>${lightName(id, this.hass.states[id])} · ${id}</option>`)}
+            </select>
+          </label>` : nothing}
+      </section>
+      <details open>
+        <summary>${this._label('layout')}${icon('down')}</summary>
+        ${group ? this._checkbox('consolidate_entities') : nothing}
+        <div class="layouts" role="group" aria-label=${this._label('tile_layout')}>
+          ${TILE_LAYOUTS.map(value => html`
+            <button type="button" value=${value} aria-pressed=${layout === value}
+              @click=${() => this._change({ tile_layout: value, shorten_cards: undefined })}>
+              ${icon(value === 'icons' ? 'bulb' : value)}${this._label(`layout_${value}`)}
+            </button>`)}
+        </div>
+        ${this._checkbox('show_names', showNames)}
+        ${single ? nothing : html`
+          <div class="option">
+            <span>${this._label('columns')}</span>
+            <div class="columns" role="group" aria-label=${this._label('columns')}>
+              ${[1, 2, 3, 4].map(n => html`
+                <button type="button" ?disabled=${n > count} aria-pressed=${n === Math.min(count, this._config.columns ?? defaultConfig.columns)}
+                  @click=${() => this._change({ columns: n })}>${n}</button>`)}
+            </div>
+          </div>`}
+        ${this._config.hide_header ? nothing : this._powerOption('header_power',
+          this._label(single ? 'header_power' : 'group_power'), HEADER_POWER,
+          headerPower(this._config, single), header_power => this._change({ header_power }))}
+        ${single ? nothing : this._powerOption('tile_power', this._label('tile_power'), TILE_POWER,
+          this._config.tile_power ?? defaultConfig.tile_power, tile_power => this._change({ tile_power }))}
+        ${this._checkbox('expanded', single)}
+        ${this._checkbox('show_slider_percent')}
+        ${this._checkbox('full_width_sliders')}
+      </details>
+      <details>
+        <summary>${this._label('controls')}${icon('down')}</summary>
+        ${controls.map(key => this._checkbox(key))}
+        ${this._checkbox('show_brightness_percent', this._config.show_slider_percent)}
+      </details>
+      <details>
+        <summary>${this._label('advanced')}${icon('down')}</summary>
+        ${['show_header_icon', 'hide_header', 'child_card', 'force_features'].map(key => this._checkbox(key))}
+        ${entries.length > 1 ? this._tileOverrides(entries) : nothing}
+        <div class="fields">
+          ${['min_color_temp_kelvin', 'max_color_temp_kelvin', 'transition'].map(key => this._field(key, key, true))}
+        </div>
+        <h3>${this._label('icons')}</h3>
+        <div class="fields">
+          ${Object.entries(icons).map(([key, title]) => this._field(key, title))}
+        </div>
+      </details>
+    `;
   }
 }
