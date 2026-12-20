@@ -200,6 +200,23 @@ full_width_sliders: true
 show_slider_percent: true
 ```
 
+## Studio controls
+
+Add these options to a multi-light card to open **All lights** on load. You can still select one tile, adjust it independently and return to the group. Opening the card sends no light commands.
+
+```yaml
+expanded: all
+quick_presets: true
+show_power_history: true
+service_debounce_ms: 80
+```
+
+**Warm** (2700 K), **Studio** (4000 K), **Daylight** (5600 K) and **Dusk** (violet) leave brightness unchanged. Each preset uses compatible lights and can turn them on. The temperature respects individual limits. A count indicates partial availability.
+
+With a separate `header_power_entity` configured, the open group panel can show the relay's recent sessions and reported on-time over the last 24 hours while all lights are unavailable. Tap the timeline to see the relay in Home Assistant. [History](https://contributors.home-assistant.io/core/internals/rest-api/#history-and-logbook) is optional. The card only requests the configured entity and can still show live power without recorded events.
+
+The wheel and sliders preview changes locally while you drag. After release, the card keeps the new value until each lamp reports it. A failed command restores the reported state immediately. A missing confirmation expires after 2.5 seconds plus any configured transition.
+
 ## Options
 
 | Name | Type | Default | Description |
@@ -213,7 +230,9 @@ show_slider_percent: true
 | `tile_layout` | string | `standard` | Choose `standard`, `compact` or `icons` |
 | `show_names` | boolean | On except in `icons` | Show device names on the tiles. Hidden names remain available in the panel and to screen readers |
 | `columns` | number | `2` | 1 to 4 columns, limited by device count. Cards at most 248 px wide use fewer columns to keep targets tappable |
-| `expanded` | boolean | auto | Open the first light on load. Defaults to open for a single device and closed for multiple devices |
+| `expanded` | boolean or `all` | auto | `true` opens the first device, `false` shows tiles only, `all` opens group controls for two or more lights. Defaults to open for one device and closed for multiple devices |
+| `quick_presets` | boolean | `false` | Show one-tap white and color presets in the group panel |
+| `show_power_history` | boolean | `false` | Show 24-hour header power history in the open group panel when every lamp is unavailable. Requires `header_power_entity` |
 | `header` | string | entity name or Lights | Custom card title |
 | `hide_header` | boolean | `false` | Hide the header and its power control. A single light keeps its controls open |
 | `show_header_icon` | boolean | `false` | Show an icon in single mode and use custom device icons on tiles |
@@ -236,7 +255,7 @@ show_slider_percent: true
 | `min_color_temp_kelvin` | number | auto | Override minimum Kelvin for color temp slider |
 | `max_color_temp_kelvin` | number | auto | Override maximum Kelvin for color temp slider |
 | `transition` | number | `0` | Transition duration in seconds |
-| `service_debounce_ms` | number | `250` | Delay for repeated slider and color changes. Power and effect commands are immediate |
+| `service_debounce_ms` | number | `80` | Delay for repeated slider and color changes. Set to `0` to send on release. Power and effect commands are immediate |
 | `brightness_icon` | string | `weather-sunny` | Brightness slider icon |
 | `white_icon` | string | `file-word-box` | White channel slider icon |
 | `warm_white_icon` | string | `weather-sunset` | Warm white channel slider icon |
