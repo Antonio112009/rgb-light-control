@@ -5,7 +5,7 @@ import { styleMap } from 'lit/directives/style-map.js';
 import { headerPower, headerPowerTarget, lightEntries, lightsToShow, lightTone, tileLayout } from './lights.mjs';
 import { levels, lightBatches, temperatureLimits, temperaturePayload } from './group.mjs';
 import { Adjustments, confirmed, sameColor } from './adjustments.mjs';
-import { LampColors, lightMode, needsMode, RGB_COLOR_MODES, WHITE_COLOR_MODES } from './light-modes.mjs';
+import { LampColors, lightMode, modeCommands, needsMode, RGB_COLOR_MODES, WHITE_COLOR_MODES } from './light-modes.mjs';
 import { powerHistory } from './power-history';
 import { isRussian, label } from './labels';
 import { icon } from './icons';
@@ -1132,7 +1132,27 @@ class LightEntityCard extends ScopedRegistryHost(LitElement) {
     this._adjustments.queue(ids, payload,
       Number.isFinite(delay) && delay >= 0 ? delay : defaultConfig.service_debounce_ms,
       REPORT_TIMEOUT_MS + transition * 1000,
-      targets => this._executeService(payload, targets), id => this.hass.states[id]);
+      targets => this._sendAdjustment(payload, targets), id => this.hass.states[id]);
+  }
+
+  async _sendAdjustment(payload, ids) {
+    if (!payload.brightness || !(payload.hs_color || payload.color_temp_kelvin)) {
+      return this._executeService(payload, ids);
+    }
+    const isLedvance = id => this.hass.entities?.[id]?.platform === 'ha_ledvance_lights'
+      || (Array.isArray(this.config.ledvance_entities) && this.config.ledvance_entities.includes(id));
+    const batches = [ids.filter(id => !isLedvance(id)), ids.filter(isLedvance)];
+    const results = await Promise.all(batches.map(async (targets, index) => {
+      for (const command of modeCommands(payload, index === 1)) {
+        targets = targets.filter(id => this._adjustments.byLamp.get(id)?.get('color')?.payload === payload
+          && !(command.brightness && this._adjustments.byLamp.get(id)?.has('brightness'))
+          && this.hass.states[id]?.state === 'on');
+        if (!targets.length) break;
+        if (!await this._executeService(command, targets)) return false;
+      }
+      return true;
+    }));
+    return results.every(Boolean);
   }
 
   async _executeService(payload, ids, state) {

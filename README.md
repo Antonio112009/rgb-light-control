@@ -34,7 +34,8 @@ Control one light or a roomful of lights and switches in one [Home Assistant](ht
 
 **RGB / White mode switching**
 - One-tap toggle between RGB and White modes
-- Automatically saves and restores your last color and temperature when switching
+- Restores the last color and temperature seen by the open card. Each lamp keeps its own brightness when changing modes.
+- For the `ha_ledvance_lights` integration the card sends white temperature before brightness to avoid a return to RGB. If platform metadata is unavailable, list those lights under `ledvance_entities` in YAML. Device rounding may affect the reported level by one step.
 
 **Sliders & effects**
 - Brightness, speed, and intensity sliders with optional percentage labels
