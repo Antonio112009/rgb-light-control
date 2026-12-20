@@ -1,706 +1,126 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ru" data-theme="dark">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Light Entity Card - Dev Preview</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RGB Light Controller · Home Assistant</title>
   <style>
     :root {
-      --primary-text-color: #212121;
-      --secondary-text-color: #727272;
-      --primary-color: #03a9f4;
-      --accent-color: #ff9800;
-      --divider-color: #e0e0e0;
+      color-scheme: dark;
+      --primary-text-color: #f3f4f6;
+      --secondary-text-color: #a4a8b3;
+      --primary-color: #8cbcff;
+      --card-background-color: #202226;
+      --divider-color: #ffffff19;
+      --page: #131417;
     }
-
+    :root[data-theme=light] {
+      color-scheme: light;
+      --primary-text-color: #222630;
+      --secondary-text-color: #606773;
+      --primary-color: #2169b6;
+      --card-background-color: white;
+      --divider-color: #17213a1c;
+      --page: #f3f4f7;
+    }
     * { box-sizing: border-box; }
-
     body {
-      font-family: Roboto, 'Noto Sans', sans-serif;
-      background: #f5f5f5;
       margin: 0;
-      padding: 20px;
+      background: var(--page);
       color: var(--primary-text-color);
+      font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
-
-    h1 { font-size: 1.4em; margin-bottom: 8px; }
-    h2 { font-size: 1.1em; margin-bottom: 8px; color: #333; }
-    h3 { font-size: 0.95em; margin: 12px 0 4px; color: #666; }
-    hr { border: none; border-top: 1px solid #e0e0e0; margin: 12px 0; }
-
-    .layout {
-      display: flex;
-      gap: 24px;
-      flex-wrap: wrap;
-      max-width: 1400px;
-      margin: 0 auto;
-    }
-
-    .card-preview {
-      flex: 1 1 400px;
-      min-width: 320px;
-    }
-
-    .controls-panel {
-      flex: 0 0 360px;
-      background: white;
-      border-radius: 8px;
-      padding: 16px;
-      box-shadow: 0 2px 6px rgba(0,0,0,0.15);
-      max-height: 90vh;
-      overflow-y: auto;
-    }
-
-    .controls-panel label {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      margin: 6px 0;
-      font-size: 13px;
-    }
-
-    .controls-panel input[type="range"] { flex: 1; }
-    .controls-panel select { width: 100%; padding: 4px; margin: 4px 0; font-size: 13px; }
-    .controls-panel input[type="text"] { flex: 1; padding: 4px; font-size: 13px; border: 1px solid #ccc; border-radius: 3px; }
-
-    .checkbox-grid {
+    button, select, input { font: inherit; color: inherit; cursor: pointer; accent-color: var(--primary-color); }
+    button, select { background: transparent; padding: 0; border: 0; border-radius: 9px; }
+    button, .toolbar, .brand, .actions, .row, .tabs, summary, .row label { display: flex; align-items: center; }
+    button { justify-content: center; height: 34px; padding: 0 10px; font-size: 13px; font-weight: 500; }
+    button:hover, summary:hover { color: var(--primary-text-color); background: var(--divider-color); }
+    .toolbar, main { width: min(100% - 32px, 972px); margin: auto; }
+    .toolbar, .row { justify-content: space-between; gap: 12px; }
+    .toolbar { min-height: 78px; }
+    header { border-bottom: 1px solid var(--divider-color); }
+    .brand { gap: 12px; font-weight: 600; font-size: 19px; letter-spacing: -.5px; }
+    .logo { display: grid; place-items: center; background: #ffca76; width: 36px; height: 36px; border-radius: 12px; color: #38281b; }
+    .logo svg { width: 26px; height: 26px; }
+    .actions { gap: 8px; }
+    .actions button { gap: 8px; }
+    .actions svg, summary svg { width: 18px; height: 18px; }
+    main {
       display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 2px 12px;
+      gap: 42px;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+      padding-block: 36px 64px;
+      align-items: start;
     }
-
-    .status-bar {
-      background: #e8f5e9;
-      border-radius: 4px;
-      padding: 8px 12px;
-      margin-bottom: 12px;
-      font-size: 12px;
-      font-family: monospace;
-      word-break: break-all;
+    article { min-width: 0; }
+    article:first-child { position: sticky; top: 20px; }
+    .row { min-height: 38px; margin: 0 0 16px; }
+    h2 { font-size: 21px; font-weight: 600; letter-spacing: -.45px; margin: 0; }
+    .tabs { gap: 2px; padding: 3px; border-radius: 12px; background: var(--divider-color); color: var(--secondary-text-color); }
+    .tabs button { height: 30px; padding: 0 13px; }
+    [aria-pressed=true] { color: var(--primary-text-color); background: var(--card-background-color); box-shadow: 0 1px 5px #0f172a18; }
+    .surface {
+      background: var(--card-background-color);
+      border: 1px solid var(--divider-color);
+      border-radius: 20px;
+      padding: 20px 20px 6px;
     }
-
-    .status-bar.off { background: #fce4ec; }
-
-    /* Lamp visualization */
-    .lamp-card {
-      background: #1a1a2e;
-      border-radius: 12px;
-      padding: 28px 20px 16px;
-      margin-top: 16px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.2);
-      overflow: hidden;
-      position: relative;
+    summary, .reset { color: var(--secondary-text-color); font-size: 13px; gap: 8px; font-weight: 500; }
+    summary { border-radius: 10px; cursor: pointer; padding: 12px; margin-block: 10px; }
+    summary::-webkit-details-marker { display: none; }
+    summary svg:last-child { margin-left: auto; }
+    details[open] summary svg:last-child { transform: rotate(180deg); }
+    .simulation { padding-bottom: 18px; }
+    .simulation label { display: flex; gap: 10px; align-items: center; justify-content: space-between; min-height: 40px; }
+    .simulation select { width: 56%; background: var(--page); padding: 6px; }
+    .simulation input { min-width: 0; flex: 1; }
+    .simulation output { font-variant-numeric: tabular-nums; min-width: 38px; text-align: end; }
+    .simulation small { display: block; overflow-wrap: anywhere; color: var(--secondary-text-color); margin-top: 8px; }
+    .yaml { padding-block: 12px; }
+    .yaml button { margin-left: auto; color: var(--primary-color); }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; user-select: all; }
+    .bulb { display: grid; place-items: center; height: 88px; border-radius: 12px; background: #151619; margin-bottom: 12px; color: var(--glow); }
+    .bulb svg { width: 46px; height: 46px; filter: drop-shadow(0 0 14px var(--glow)); fill: currentColor; }
+    .bulb.offline svg { fill: none; filter: none; color: #edac4c; }
+    @media (max-width: 810px) {
+      .toolbar, main { max-width: 490px; }
+      main { grid-template-columns: 1fr; gap: 26px; padding-top: 22px; }
+      article:first-child { position: static; }
+      .toolbar { min-height: 64px; }
+      .brand { font-size: 16px; gap: 8px; }
+      .actions { gap: 0; }
+      .actions button { padding: 0 6px; }
+      h2 { font-size: 18px; }
     }
-    .lamp-bulb-wrap {
-      position: relative;
-      width: 200px;
-      height: 200px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-    /* Outer glow */
-    .lamp-glow {
-      position: absolute;
-      inset: 0;
-      border-radius: 50%;
-      background: radial-gradient(circle, var(--lamp-color-alpha, rgba(253,216,53,0.25)) 0%, transparent 65%);
-      transform: scale(var(--glow-scale, 1));
-      transition: all 0.35s ease;
-      pointer-events: none;
-    }
-    /* The bulb bubble */
-    .lamp-bulb {
-      width: 90px;
-      height: 90px;
-      border-radius: 50%;
-      background: radial-gradient(circle at 35% 35%,
-        var(--lamp-highlight, rgba(255,255,255,0.9)) 0%,
-        var(--lamp-color, #fdd835) 40%,
-        var(--lamp-color-dim, #f9a825) 100%);
-      box-shadow:
-        0 0 var(--lamp-shadow-size, 30px) var(--lamp-color-alpha, rgba(253,216,53,0.4)),
-        inset 0 -4px 12px rgba(0,0,0,0.1);
-      transition: all 0.35s ease;
-      position: relative;
-      z-index: 2;
-    }
-    .lamp-bulb.off {
-      background: radial-gradient(circle at 35% 35%, #757575 0%, #505050 40%, #3a3a3a 100%);
-      box-shadow: inset 0 -4px 12px rgba(0,0,0,0.2);
-    }
-    /* Screw base */
-    .lamp-screw {
-      width: 32px;
-      margin: -4px auto 0;
-      position: relative;
-      z-index: 3;
-    }
-    .lamp-screw-ring {
-      height: 6px;
-      background: linear-gradient(to right, #888, #ccc 30%, #aaa 70%, #888);
-      border-radius: 1px;
-      margin-bottom: 1px;
-    }
-    .lamp-screw-ring:nth-child(2) { width: 28px; margin-left: auto; margin-right: auto; }
-    .lamp-screw-ring:nth-child(3) { width: 24px; margin-left: auto; margin-right: auto; border-radius: 0 0 4px 4px; }
-    /* Surface reflection */
-    .lamp-surface {
-      width: 160px;
-      height: 8px;
-      margin-top: 8px;
-      border-radius: 50%;
-      background: radial-gradient(ellipse, var(--lamp-color-alpha, rgba(253,216,53,0.15)) 0%, transparent 70%);
-      transition: all 0.35s ease;
-    }
-    .lamp-label {
-      margin-top: 10px;
-      font-size: 11px;
-      color: #8888aa;
-      font-family: monospace;
-      text-align: center;
-      letter-spacing: 0.5px;
+    @media (max-width: 395px) {
+      .toolbar, main { width: calc(100% - 20px); }
+      .tabs button { font-size: 12px; padding-inline: 8px; }
+      .logo { display: none; }
+      .surface { padding-inline: 14px; }
     }
   </style>
 </head>
 <body>
-
-<h1>Light Entity Card &mdash; Dev Preview</h1>
-<div class="layout">
-  <div class="card-preview">
-    <div id="card-container"></div>
-    <div class="lamp-card" id="lamp-card">
-      <div class="lamp-bulb-wrap">
-        <div class="lamp-glow" id="lamp-glow"></div>
-        <div class="lamp-bulb" id="lamp-bulb"></div>
+  <header id="banner"></header>
+  <main>
+    <article>
+      <div id="preview"></div>
+      <rgb-light-controller></rgb-light-controller>
+      <details>
+        <summary id="yaml-title"></summary>
+        <div class="surface yaml" id="yaml"></div>
+      </details>
+      <details>
+        <summary id="simulator"></summary>
+        <div class="surface simulation" id="state"></div>
+      </details>
+    </article>
+    <article>
+      <div id="settings"></div>
+      <div class="surface">
+        <rgb-light-controller-editor></rgb-light-controller-editor>
       </div>
-      <div class="lamp-screw">
-        <div class="lamp-screw-ring"></div>
-        <div class="lamp-screw-ring"></div>
-        <div class="lamp-screw-ring"></div>
-      </div>
-      <div class="lamp-surface" id="lamp-surface"></div>
-      <div class="lamp-label" id="lamp-label">on &middot; 180/255 &middot; 4000K</div>
-    </div>
-  </div>
-
-  <div class="controls-panel">
-    <!-- ======================== Entity State ======================== -->
-    <h2>Mock Entity State</h2>
-    <div id="status-bar" class="status-bar">light.living_room: on</div>
-
-    <label>
-      <input type="checkbox" id="ctrl-power" checked>
-      Power
-    </label>
-
-    <label>
-      Brightness
-      <input type="range" id="ctrl-brightness" min="0" max="255" value="180">
-      <span id="ctrl-brightness-val">180</span>
-    </label>
-
-    <label>
-      Color Temp (K)
-      <input type="range" id="ctrl-colortemp" min="2000" max="6500" value="4000">
-      <span id="ctrl-colortemp-val">4000</span>
-    </label>
-
-    <label>
-      Hue
-      <input type="range" id="ctrl-hue" min="0" max="360" value="220">
-      <span id="ctrl-hue-val">220</span>
-    </label>
-
-    <label>
-      Saturation
-      <input type="range" id="ctrl-sat" min="0" max="100" value="65">
-      <span id="ctrl-sat-val">65</span>
-    </label>
-
-    <label>
-      Speed
-      <input type="range" id="ctrl-speed" min="0" max="255" value="0">
-      <span id="ctrl-speed-val">0</span>
-    </label>
-
-    <label>
-      Intensity
-      <input type="range" id="ctrl-intensity" min="0" max="255" value="0">
-      <span id="ctrl-intensity-val">0</span>
-    </label>
-
-    <label>
-      White
-      <input type="range" id="ctrl-white" min="0" max="255" value="0">
-      <span id="ctrl-white-val">0</span>
-    </label>
-
-    <label>
-      Effect
-      <select id="ctrl-effect">
-        <option value="">None</option>
-        <option value="Rainbow">Rainbow</option>
-        <option value="Breathe">Breathe</option>
-        <option value="Strobe">Strobe</option>
-        <option value="Color Loop">Color Loop</option>
-        <option value="Candle">Candle</option>
-      </select>
-    </label>
-
-    <label>
-      View Mode
-      <select id="ctrl-viewmode">
-        <option value="rgb">RGB</option>
-        <option value="white">White</option>
-      </select>
-    </label>
-
-    <label>
-      Color Mode
-      <select id="ctrl-colormode">
-        <option value="hs,color_temp,rgb">hs + color_temp + rgb</option>
-        <option value="hs,color_temp,rgbw">hs + color_temp + rgbw</option>
-        <option value="hs,color_temp,rgbww">hs + color_temp + rgbww</option>
-        <option value="hs,rgb">hs + rgb</option>
-        <option value="color_temp">color_temp only</option>
-        <option value="brightness">brightness only</option>
-      </select>
-    </label>
-
-    <hr>
-
-    <!-- ======================== Card Config ======================== -->
-    <h2>Card Config</h2>
-
-    <h3>Entity</h3>
-    <label>
-      entity
-      <select id="cfg-entity">
-        <option value="light.living_room">light.living_room</option>
-        <option value="switch.living_room">switch.living_room</option>
-      </select>
-    </label>
-
-    <label>
-      header
-      <input type="text" id="cfg-header" placeholder="(auto from entity name)">
-    </label>
-
-    <h3>Feature Visibility</h3>
-    <div class="checkbox-grid">
-      <label><input type="checkbox" id="cfg-brightness" checked> brightness</label>
-      <label><input type="checkbox" id="cfg-color_temp" checked> color_temp</label>
-      <label><input type="checkbox" id="cfg-white_value" checked> white_value</label>
-      <label><input type="checkbox" id="cfg-warm_white_value" checked> warm_white_value</label>
-      <label><input type="checkbox" id="cfg-color_picker" checked> color_picker</label>
-      <label><input type="checkbox" id="cfg-effects_list"> effects_list</label>
-      <label><input type="checkbox" id="cfg-speed"> speed</label>
-      <label><input type="checkbox" id="cfg-intensity"> intensity</label>
-      <label><input type="checkbox" id="cfg-force_features"> force_features</label>
-      <label><input type="checkbox" id="cfg-persist_features"> persist_features</label>
-    </div>
-
-    <h3>Display Options</h3>
-    <div class="checkbox-grid">
-      <label><input type="checkbox" id="cfg-shorten_cards"> shorten_cards</label>
-      <label><input type="checkbox" id="cfg-consolidate_entities"> consolidate_entities</label>
-      <label><input type="checkbox" id="cfg-full_width_sliders"> full_width_sliders</label>
-      <label><input type="checkbox" id="cfg-show_slider_percent" checked> show_slider_percent</label>
-      <label><input type="checkbox" id="cfg-show_brightness_percent"> show_brightness_%</label>
-      <label><input type="checkbox" id="cfg-hide_header"> hide_header</label>
-      <label><input type="checkbox" id="cfg-show_header_icon"> show_header_icon</label>
-      <label><input type="checkbox" id="cfg-child_card"> child_card</label>
-    </div>
-
-    <div class="checkbox-grid">
-      <label>min_color_temp_kelvin <input type="number" id="cfg-min_color_temp_kelvin" min="1000" step="100" placeholder="entity min"></label>
-      <label>max_color_temp_kelvin <input type="number" id="cfg-max_color_temp_kelvin" min="1000" step="100" placeholder="entity max"></label>
-    </div>
-
-    <div class="checkbox-grid">
-      <label><input type="checkbox" id="cfg-fixed_white"> fixed_white</label>
-    </div>
-
-    <h3>Icons</h3>
-    <label>brightness_icon <input type="text" id="cfg-brightness_icon" value="weather-sunny"></label>
-    <label>white_icon <input type="text" id="cfg-white_icon" value="file-word-box"></label>
-    <label>warm_white_icon <input type="text" id="cfg-warm_white_icon" value="weather-sunset"></label>
-    <label>temperature_icon <input type="text" id="cfg-temperature_icon" value="thermometer"></label>
-    <label>speed_icon <input type="text" id="cfg-speed_icon" value="speedometer"></label>
-    <label>intensity_icon <input type="text" id="cfg-intensity_icon" value="transit-connection-horizontal"></label>
-
-    <h3>Transition</h3>
-    <label>
-      transition (s)
-      <input type="range" id="cfg-transition" min="0" max="10" step="0.5" value="0">
-      <span id="cfg-transition-val">0</span>
-    </label>
-
-  </div>
-</div>
-
-<script>
-  // ============================================================
-  //  Mock hass object & entity state
-  // ============================================================
-
-  const ENTITY_ID = 'light.living_room';
-  let cardRef = null;
-
-  let currentState = {
-    state: 'on',
-    brightness: 180,
-    hs_color: [220, 65],
-    color_temp_kelvin: 4000,
-    effect: '',
-    speed: 0,
-    intensity: 0,
-    white_value: 0,
-    supported_color_modes: ['hs', 'color_temp', 'rgb'],
-  };
-
-  function getConfig() {
-    const cfg = { entity: document.getElementById('cfg-entity').value };
-    const header = document.getElementById('cfg-header').value.trim();
-    if (header) cfg.header = header;
-
-    // Boolean feature toggles
-    const booleans = [
-      'brightness', 'color_temp', 'white_value', 'warm_white_value',
-      'color_picker', 'effects_list', 'speed', 'intensity',
-      'force_features', 'persist_features',
-      'shorten_cards', 'consolidate_entities', 'full_width_sliders',
-      'show_slider_percent', 'show_brightness_percent',
-      'hide_header', 'show_header_icon', 'child_card',
-    ];
-    booleans.forEach(key => {
-      const el = document.getElementById('cfg-' + key);
-      if (el) cfg[key] = el.checked;
-    });
-
-    // Icon strings
-    const icons = [
-      'brightness_icon', 'white_icon', 'warm_white_icon',
-      'temperature_icon', 'speed_icon', 'intensity_icon',
-    ];
-    icons.forEach(key => {
-      const el = document.getElementById('cfg-' + key);
-      if (el && el.value.trim()) cfg[key] = el.value.trim();
-    });
-
-    // Transition
-    const transition = parseFloat(document.getElementById('cfg-transition').value);
-    if (transition > 0) cfg.transition = transition;
-
-    const minColorTemp = document.getElementById('cfg-min_color_temp_kelvin').value;
-    if (minColorTemp) cfg.min_color_temp_kelvin = parseInt(minColorTemp, 10);
-
-    const maxColorTemp = document.getElementById('cfg-max_color_temp_kelvin').value;
-    if (maxColorTemp) cfg.max_color_temp_kelvin = parseInt(maxColorTemp, 10);
-
-    return cfg;
-  }
-
-  function buildHass() {
-    const entityId = document.getElementById('cfg-entity').value;
-    const modes = currentState.supported_color_modes;
-    const hasSpeed = currentState.speed > 0;
-    const hasIntensity = currentState.intensity > 0;
-    const isRgbw = modes.some(m => m === 'rgbw' || m === 'rgbww');
-
-    const attrs = {
-      friendly_name: 'Living Room Light',
-      brightness: currentState.brightness,
-      hs_color: [...currentState.hs_color],
-      rgb_color: [100, 149, 237],
-      color_temp_kelvin: currentState.color_temp_kelvin,
-      min_color_temp_kelvin: 2000,
-      max_color_temp_kelvin: 6500,
-      supported_color_modes: modes,
-      supported_features: 63,
-      effect: currentState.effect,
-      effect_list: ['Rainbow', 'Breathe', 'Strobe', 'Color Loop', 'Candle'],
-    };
-
-    // WLED-style speed/intensity
-    if (hasSpeed) attrs.speed = currentState.speed;
-    if (hasIntensity) attrs.intensity = currentState.intensity;
-
-    // White channel
-    if (modes.includes('rgbw')) {
-      attrs.rgbw_color = [100, 149, 237, currentState.white_value];
-    }
-    if (modes.includes('rgbww')) {
-      attrs.rgbww_color = [100, 149, 237, currentState.white_value, 0];
-    }
-    if (currentState.white_value > 0 && !isRgbw) {
-      attrs.white_value = currentState.white_value;
-    }
-
-    // Switch entity has minimal attributes
-    const states = {};
-    if (entityId.startsWith('switch.')) {
-      states[entityId] = {
-        entity_id: entityId,
-        state: currentState.state,
-        attributes: { friendly_name: 'Living Room Switch' },
-      };
-    } else {
-      states[entityId] = {
-        entity_id: entityId,
-        state: currentState.state,
-        attributes: attrs,
-      };
-    }
-
-    return {
-      states,
-      localize: (key) => {
-        const map = { 'ui.card.light.effect': 'Effect' };
-        return map[key] || key;
-      },
-      callService: (domain, service, data) => {
-        const statusBar = document.getElementById('status-bar');
-        statusBar.textContent = `${domain}.${service}(${JSON.stringify(data)})`;
-        console.log(`[hass.callService] ${domain}.${service}`, data);
-
-        if (service === 'turn_off') {
-          currentState.state = 'off';
-          syncControlsFromState();
-        } else if (service === 'turn_on') {
-          currentState.state = 'on';
-          if (data.brightness !== undefined) currentState.brightness = data.brightness;
-          if (data.hs_color) currentState.hs_color = [...data.hs_color];
-          if (data.color_temp_kelvin !== undefined) currentState.color_temp_kelvin = data.color_temp_kelvin;
-          if (data.effect !== undefined) currentState.effect = data.effect;
-          if (data.speed !== undefined) currentState.speed = data.speed;
-          if (data.intensity !== undefined) currentState.intensity = data.intensity;
-          if (data.white_value !== undefined) currentState.white_value = data.white_value;
-          if (data.rgbw_color) currentState.white_value = data.rgbw_color[3];
-          if (data.rgbww_color) currentState.white_value = data.rgbww_color[3];
-          syncControlsFromState();
-        }
-        updateCard();
-      },
-    };
-  }
-
-  function updateCard() {
-    if (!cardRef) return;
-    cardRef.hass = buildHass();
-    updateLamp();
-  }
-
-  function updateLamp() {
-    const card = document.getElementById('lamp-card');
-    const bulb = document.getElementById('lamp-bulb');
-    const label = document.getElementById('lamp-label');
-    if (!bulb) return;
-
-    const isOn = currentState.state === 'on';
-    const brightness = currentState.brightness;
-    const [hue, sat] = currentState.hs_color;
-    const kelvin = currentState.color_temp_kelvin;
-    const pct = Math.round((brightness / 255) * 100);
-
-    if (!isOn) {
-      bulb.className = 'lamp-bulb off';
-      card.style.setProperty('--lamp-color-alpha', 'transparent');
-      card.style.setProperty('--glow-scale', '0');
-      card.style.setProperty('--lamp-shadow-size', '0px');
-      label.textContent = 'off';
-      return;
-    }
-
-    bulb.className = 'lamp-bulb';
-
-    // Use color temp in White mode, HS color in RGB mode
-    const viewMode = cardRef ? cardRef._colorMode : 'rgb';
-    let r, g, b;
-    if (viewMode === 'white') {
-      // Map kelvin (2000-6500) to warm amber → cool daylight
-      const t = Math.max(0, Math.min(1, (kelvin - 2000) / 4500));
-      r = Math.round(255 - t * 30);
-      g = Math.round(180 + t * 55);
-      b = Math.round(100 + t * 155);
-    } else {
-      const h = hue / 360, s = sat / 100, l = 0.5;
-      const hue2rgb = (p, q, t) => {
-        if (t < 0) t += 1; if (t > 1) t -= 1;
-        if (t < 1/6) return p + (q - p) * 6 * t;
-        if (t < 1/2) return q;
-        if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
-        return p;
-      };
-      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-      const p = 2 * l - q;
-      r = Math.round(hue2rgb(p, q, h + 1/3) * 255);
-      g = Math.round(hue2rgb(p, q, h) * 255);
-      b = Math.round(hue2rgb(p, q, h - 1/3) * 255);
-    }
-
-    // Perceptual brightness curve (gamma ~2.2) for realistic light appearance
-    const briLinear = brightness / 255;
-    const bri = Math.pow(briLinear, 0.45); // inverse gamma for perceived brightness
-    const dimFactor = Math.pow(briLinear, 1.5); // stronger falloff for dim color
-
-    const fr = Math.round(r * dimFactor), fg = Math.round(g * dimFactor), fb = Math.round(b * dimFactor);
-    const hr = Math.min(255, r + Math.round(100 * bri));
-    const hg = Math.min(255, g + Math.round(100 * bri));
-    const hb = Math.min(255, b + Math.round(100 * bri));
-
-    card.style.setProperty('--lamp-color', `rgb(${Math.round(r * bri)},${Math.round(g * bri)},${Math.round(b * bri)})`);
-    card.style.setProperty('--lamp-color-dim', `rgb(${fr},${fg},${fb})`);
-    card.style.setProperty('--lamp-highlight', `rgba(${hr},${hg},${hb},${0.3 + bri * 0.7})`);
-    card.style.setProperty('--lamp-color-alpha', `rgba(${r},${g},${b},${bri * 0.5})`);
-    card.style.setProperty('--glow-scale', (0.3 + bri * 1.2).toFixed(2));
-    card.style.setProperty('--lamp-shadow-size', Math.round(10 + bri * 60) + 'px');
-
-    const modeInfo = viewMode === 'white'
-      ? `${kelvin}K`
-      : `H:${Math.round(hue)} S:${Math.round(sat)}%`;
-    label.textContent = `on \u00b7 ${brightness}/255 (${pct}%) \u00b7 ${modeInfo}`;
-  }
-
-  function recreateCard() {
-    const container = document.getElementById('card-container');
-    container.innerHTML = '';
-    const card = document.createElement('rgb-light-controller');
-    card.setConfig(getConfig());
-    card.hass = buildHass();
-    container.appendChild(card);
-    cardRef = card;
-  }
-
-  function syncControlsFromState() {
-    document.getElementById('ctrl-power').checked = currentState.state === 'on';
-
-    const bar = document.getElementById('status-bar');
-    bar.textContent = `${document.getElementById('cfg-entity').value}: ${currentState.state}`;
-    bar.className = currentState.state === 'on' ? 'status-bar' : 'status-bar off';
-
-    const syncRange = (id, val) => {
-      document.getElementById(id).value = val;
-      document.getElementById(id + '-val').textContent = Math.round(val);
-    };
-    syncRange('ctrl-brightness', currentState.brightness);
-    syncRange('ctrl-colortemp', currentState.color_temp_kelvin);
-    syncRange('ctrl-hue', currentState.hs_color[0]);
-    syncRange('ctrl-sat', currentState.hs_color[1]);
-    syncRange('ctrl-speed', currentState.speed);
-    syncRange('ctrl-intensity', currentState.intensity);
-    syncRange('ctrl-white', currentState.white_value);
-
-    document.getElementById('ctrl-effect').value = currentState.effect;
-    updateLamp();
-  }
-
-  // ============================================================
-  //  Init & Controls
-  // ============================================================
-
-  function init() {
-    if (!customElements.get('rgb-light-controller')) {
-      setTimeout(init, 100);
-      return;
-    }
-    recreateCard();
-    setupControls();
-    updateLamp();
-  }
-
-  function setupControls() {
-    // Power toggle
-    document.getElementById('ctrl-power').addEventListener('change', (e) => {
-      currentState.state = e.target.checked ? 'on' : 'off';
-      syncControlsFromState();
-      updateCard();
-    });
-
-    // Range sliders for entity state
-    function rangeCtrl(id, stateKey, valId) {
-      const input = document.getElementById(id);
-      const valSpan = document.getElementById(valId);
-      input.addEventListener('input', () => {
-        const v = parseFloat(input.value);
-        if (stateKey === 'hs_color') {
-          currentState.hs_color[0] = v;
-        } else if (stateKey === 'sat') {
-          currentState.hs_color[1] = v;
-        } else {
-          currentState[stateKey] = v;
-        }
-        valSpan.textContent = Math.round(v);
-        updateCard();
-      });
-    }
-    rangeCtrl('ctrl-brightness', 'brightness', 'ctrl-brightness-val');
-    rangeCtrl('ctrl-colortemp', 'color_temp_kelvin', 'ctrl-colortemp-val');
-    rangeCtrl('ctrl-hue', 'hs_color', 'ctrl-hue-val');
-    rangeCtrl('ctrl-sat', 'sat', 'ctrl-sat-val');
-    rangeCtrl('ctrl-speed', 'speed', 'ctrl-speed-val');
-    rangeCtrl('ctrl-intensity', 'intensity', 'ctrl-intensity-val');
-    rangeCtrl('ctrl-white', 'white_value', 'ctrl-white-val');
-
-    // Effect select
-    document.getElementById('ctrl-effect').addEventListener('change', (e) => {
-      currentState.effect = e.target.value;
-      updateCard();
-    });
-
-    // View mode select (RGB / White)
-    document.getElementById('ctrl-viewmode').addEventListener('change', (e) => {
-      if (cardRef) {
-        cardRef._colorMode = e.target.value;
-      }
-      updateLamp();
-    });
-
-    // Color mode select
-    document.getElementById('ctrl-colormode').addEventListener('change', (e) => {
-      currentState.supported_color_modes = e.target.value.split(',');
-      recreateCard();
-    });
-
-    // ALL config controls → recreate card on change
-    // Checkboxes
-    document.querySelectorAll('.controls-panel [id^="cfg-"]').forEach(el => {
-      if (el.type === 'checkbox') {
-        el.addEventListener('change', () => recreateCard());
-      }
-    });
-
-    // Selects
-    document.getElementById('cfg-entity').addEventListener('change', () => recreateCard());
-
-    // Text inputs (debounced)
-    let textTimeout;
-    document.querySelectorAll('.controls-panel input[type="text"]').forEach(el => {
-      el.addEventListener('input', () => {
-        clearTimeout(textTimeout);
-        textTimeout = setTimeout(() => recreateCard(), 400);
-      });
-    });
-
-    // Transition slider
-    const transInput = document.getElementById('cfg-transition');
-    const transVal = document.getElementById('cfg-transition-val');
-    transInput.addEventListener('input', () => {
-      transVal.textContent = transInput.value;
-      recreateCard();
-    });
-  }
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-  } else {
-    init();
-  }
-</script>
-
+    </article>
+  </main>
 </body>
 </html>
