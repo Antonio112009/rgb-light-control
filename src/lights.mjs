@@ -12,8 +12,25 @@ export function headerPower(config, single) {
   return config.header_power ?? (single ? 'switch' : 'icon');
 }
 
+export const isPowerEntity = id => typeof id === 'string' && /^(light|switch|input_boolean|group)\.\w+$/.test(id);
+
+// Only an omitted target uses the card's devices. A missing relay must never
+// turn the button back into a command to all lamps.
+export function headerPowerTarget(config, states) {
+  const id = config.header_power_entity;
+  if (id == null || config.hide_header || config.header_power === 'hidden') return null;
+  const state = states[id];
+  return {
+    id, name: lightName(id, state), on: state?.state === 'on',
+    disabled: state?.state !== 'on' && state?.state !== 'off',
+  };
+}
+
 // Both the card and the editor accept the original entity or an ordered list.
 export function lightEntries(config) {
+  if (config.header_power_entity != null && !isPowerEntity(config.header_power_entity)) {
+    throw Error('header_power_entity must be a light, switch, input_boolean or group entity ID.');
+  }
   if (config.header_power != null && !HEADER_POWER.includes(config.header_power)) {
     throw Error('header_power must be hidden, icon, switch or label.');
   }
