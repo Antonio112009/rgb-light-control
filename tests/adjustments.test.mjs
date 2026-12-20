@@ -95,3 +95,16 @@ test('rapid RGB -> white -> RGB waits for each lamp to actually come back to RGB
   assert.ok(q.reconcile('b', white));
   assert.equal(q.reconcile('b', rgb), undefined);
 });
+
+test('a mode change supersedes queued color and level and requires both reports', async () => {
+  const q = makeQueue();
+  const payload = { color_temp_kelvin: 4600, brightness: 60 };
+  q.queue(['a'], hue(2), 150, 2500, ok);
+  q.queue(['a'], { brightness: 60 }, 150, 2500, ok);
+  q.queue(['a'], payload, 0, 2500, ok);
+  await wait(5);
+  const pending = q.reconcile('a', on({ ...payload, brightness: 195 }));
+  assert.equal(pending.size, 1);
+  assert.equal(pending.get('color').payload, payload);
+  assert.equal(q.reconcile('a', on(payload)), undefined);
+});
